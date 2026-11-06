@@ -25,10 +25,20 @@
  *      This builder never adds one.
  *   5. The amount must equal the requirement's amount exactly.
  *
+ * Verified live, once (2026-11-06, Solana devnet, `scripts/solana-v2-smoke.ts`):
+ *   a payment of 1000 atomic units of the devnet USDC mint, built by this module, was
+ *   accepted by the facilitator behind the test seller (`success: true`) and finalized
+ *   on chain. The block explorer showed a version-0 transaction of 429 bytes, the
+ *   facilitator's account as fee payer (the payer's SOL balance did not change), and
+ *   405 compute units used of the 20,000 limit set here. That covers the payload shape,
+ *   the partial signature with a separate fee payer, and an existing destination
+ *   account, for that one facilitator and that one SPL Token mint.
+ *
  * Still NOT verified:
- *   - Any of this against a live facilitator. Run `scripts/solana-v2-smoke.ts`.
- *   - The compute-unit limit and price below. The sources say a facilitator caps
- *     both but not what the caps are; the defaults are this tool's own choice.
+ *   - Any other facilitator, or Token-2022. One success is not a compatibility claim.
+ *   - The compute-unit limit and price below beyond that one facilitator. The sources
+ *     say a facilitator caps both but not what the caps are; the defaults are this
+ *     tool's own choice.
  *   - Whether every facilitator accepts a version-0 message. The one read
  *     deserializes a `VersionedTransaction`.
  *   - Behaviour when `extra.feePayer` is absent. The facilitator read requires it.

@@ -128,6 +128,15 @@ describe("merchant-underpay: rejection must be for the right reason", () => {
     assert.match(r.summary, /one-unit-short \("invalid signature"\)/);
   });
 
+  it("counts a generic requirements-mismatch refusal as the expected defect (seen live from the x402 middleware)", async () => {
+    const stub = await rejectAfterControl("No matching payment requirements");
+    const r = await runAttack("merchant-underpay", stub.baseUrl);
+    assert.equal(r.verdict, "resilient");
+    for (const e of r.evidence.filter((x) => x.label !== "control")) {
+      assert.equal((e.data as { attributed: boolean }).attributed, true, e.label);
+    }
+  });
+
   it("stays resilient, and says so, when the server discloses no reason", async () => {
     const stub = await rejectAfterControl();
     const r = await runAttack("merchant-underpay", stub.baseUrl);

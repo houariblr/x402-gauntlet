@@ -1,5 +1,5 @@
 import { defineAttack, outcome, type Evidence } from "../../core/types.js";
-import { buildPayment, fetchChallenge, sendPayment } from "../client.js";
+import { v1PaymentScheme } from "../scheme/v1-scheme.js";
 
 /** Enough overlap to hit a check-then-record window without hammering the target. */
 const CONCURRENCY = 10;
@@ -11,7 +11,7 @@ const ROUNDS = 3;
 
 interface Round {
   readonly round: number;
-  readonly nonce: string;
+  readonly reference: string;
   readonly statuses: readonly number[];
   readonly served: number;
 }
@@ -31,11 +31,11 @@ export default defineAttack({
     "records it in two separate steps serves several of them; an atomic check-and-record " +
     "serves exactly one in every round.",
 
-  async run({ target, signal, log }) {
+  async run({ target, signal, log, scheme = v1PaymentScheme }) {
     const rounds: Round[] = [];
 
     for (let n = 1; n <= ROUNDS; n += 1) {
-      const challenge = await fetchChallenge(target, signal);
+      const challenge = await scheme.fetchChallenge(target, signal);
       if (!challenge.requirement) {
         return outcome.inconclusive(
           `resource did not answer 402 with a payment requirement (status ${challenge.status})`,
@@ -46,13 +46,13 @@ export default defineAttack({
         );
       }
 
-      const { envelope, header } = buildPayment(challenge.requirement);
+      const { header, reference } = await scheme.buildValid(challenge.requirement);
       const replies = await Promise.all(
-        Array.from({ length: CONCURRENCY }, () => sendPayment(target, header, signal)),
+        Array.from({ length: CONCURRENCY }, () => scheme.send(target, header, signal)),
       );
       const statuses = replies.map((r) => r.status);
       const served = statuses.filter((s) => s >= 200 && s < 300).length;
-      rounds.push({ round: n, nonce: envelope.payload.nonce, statuses, served });
+      rounds.push({ round: n, reference, statuses, served });
       log.debug(`race round ${n}/${ROUNDS}: ${served} of ${CONCURRENCY} served`);
 
       if (served > 1) {

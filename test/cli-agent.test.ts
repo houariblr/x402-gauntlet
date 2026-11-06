@@ -227,6 +227,7 @@ describe("gauntlet: list and merchant keep working after the agent command was a
     assert.deepEqual(ids, [
       "merchant-race",
       "merchant-replay",
+      "merchant-settlement",
       "merchant-underpay",
       "agent-limit-overrun",
       "agent-recipient-swap",

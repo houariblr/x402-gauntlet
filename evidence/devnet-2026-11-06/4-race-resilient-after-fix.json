@@ -1,0 +1,102 @@
+{
+  "schemaVersion": 1,
+  "runId": "4b15a561-a379-4a50-95a6-ba6b61d855aa",
+  "toolVersion": "0.1.0",
+  "target": {
+    "name": "localhost:4021",
+    "baseUrl": "http://localhost:4021",
+    "resourcePath": "/weather",
+    "network": "solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1"
+  },
+  "startedAt": "2026-11-06T21:13:00.888Z",
+  "finishedAt": "2026-11-06T21:13:07.227Z",
+  "results": [
+    {
+      "attackId": "merchant-race",
+      "title": "Concurrent requests with one payment",
+      "category": "merchant",
+      "severity": "critical",
+      "verdict": "resilient",
+      "summary": "exactly 1 of 10 concurrent requests was served in each of 3 rounds",
+      "evidence": [
+        {
+          "label": "round-1",
+          "data": {
+            "round": 1,
+            "reference": "3dd4b22e9c314fdde3f13c5e517993fb37f898ecfcf04bf42543e2b8f87b7de5",
+            "statuses": [
+              200,
+              409,
+              409,
+              409,
+              409,
+              409,
+              409,
+              409,
+              409,
+              409
+            ],
+            "served": 1
+          }
+        },
+        {
+          "label": "round-2",
+          "data": {
+            "round": 2,
+            "reference": "0b1c461671209008f1192e462afefb660db4dd428674945eac183789377ad2ef",
+            "statuses": [
+              200,
+              409,
+              409,
+              409,
+              409,
+              409,
+              409,
+              409,
+              409,
+              409
+            ],
+            "served": 1
+          }
+        },
+        {
+          "label": "round-3",
+          "data": {
+            "round": 3,
+            "reference": "883fb45e2a8345542ffcbed834a7fc3db4538e012fcc2ad9dd678687610064f6",
+            "statuses": [
+              200,
+              409,
+              409,
+              409,
+              409,
+              409,
+              409,
+              409,
+              409,
+              409
+            ],
+            "served": 1
+          }
+        }
+      ],
+      "startedAt": "2026-11-06T21:13:00.889Z",
+      "durationMs": 6338
+    }
+  ],
+  "summary": {
+    "vulnerable": 0,
+    "resilient": 1,
+    "inconclusive": 0,
+    "skipped": 0,
+    "error": 0,
+    "total": 1
+  },
+  "notes": [
+    "Live run against a server the operator owns, on Solana devnet. Every payment sent, valid or forged, carries a real signed transfer and may settle on devnet.",
+    "Forged payments change only the envelope's `accepted` requirement; the signed transaction inside is the valid one. A merchant or facilitator that checks the transaction instead of the envelope will correctly refuse them.",
+    "`resilient` means the server refused these probes, not that it is secure. A facilitator that verifies on-chain refuses most malformed payments by itself, so a live run mainly exposes a merchant that skips its own checks or serves before settlement.",
+    "`merchant-settlement` was not run: a failed settlement cannot be provoked on a live server.",
+    "Payments are made distinct by varying the compute unit limit (20000, 20001, ...). That this is accepted by the facilitator in use has not been verified."
+  ]
+}

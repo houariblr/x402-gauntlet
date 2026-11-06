@@ -3,6 +3,7 @@ import { readdir } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
+import type { PaymentScheme } from "../merchant/scheme/payment-scheme.js";
 import { silentLogger } from "./logger.js";
 import { sanitize } from "./sanitize.js";
 import {
@@ -150,6 +151,10 @@ export interface RunOptions {
   /** Cancels the whole run; remaining attacks are reported as skipped. */
   readonly signal?: AbortSignal;
   readonly logger?: Logger;
+  /** Payment protocol for merchant attacks. Default: V1. */
+  readonly scheme?: PaymentScheme;
+  /** Copied into the report so verdicts are not read without their caveats. */
+  readonly notes?: readonly string[];
   /** Called after each attack, e.g. for live CLI output. Errors thrown here are ignored. */
   readonly onResult?: (result: Result) => void;
 }
@@ -246,7 +251,12 @@ export async function runOne(
     if (options.signal?.aborted) throw new AttackAbortedError(attack.id);
 
     const raw = await Promise.race([
-      attack.run({ target, signal: controller.signal, log }),
+      attack.run({
+        target,
+        signal: controller.signal,
+        log,
+        ...(options.scheme ? { scheme: options.scheme } : {}),
+      }),
       interrupt,
     ]);
     const parsed = parseOutcome(raw);
@@ -326,6 +336,7 @@ export async function runGauntlet(
     finishedAt: new Date().toISOString(),
     results,
     summary: summarize(results),
+    ...(options.notes && options.notes.length > 0 ? { notes: options.notes } : {}),
   };
 }
 

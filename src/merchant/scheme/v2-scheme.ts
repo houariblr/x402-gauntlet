@@ -14,6 +14,7 @@ import {
   type PaymentRequirementV2,
   type ResourceDescriptor,
 } from "./v2-transport.js";
+import { forgeV2PaymentHeader } from "./forge-v2.js";
 import {
   buildSolanaV2Payment,
   type BlockhashProvider,
@@ -35,9 +36,17 @@ export interface V2PaymentSchemeOptions {
   readonly tokenProgramId?: PublicKey;
   readonly resource?: ResourceDescriptor;
   /**
-   * Forgery is intentionally injected and implemented in the next stage.
-   * Keeping it separate prevents the production-valid transaction builder
-   * from being weakened to manufacture malformed payments.
+   * Compute unit limit for each payment built. Two payments from the same payer, requirement and
+   * blockhash are otherwise byte-identical, and a server would see the second as a replay. A real
+   * cluster hands out the same blockhash for a while, so live runs vary this value per payment.
+   * Without it the builder's default applies.
+   */
+  readonly computeUnitLimit?: () => number;
+  /**
+   * Overrides how forged payments are made. Without it, `buildForged` builds a valid payment and
+   * edits only the envelope's `accepted` requirement (`forge-v2.ts`). Forgery stays out of
+   * `solana-v2.ts` on purpose, so the production-valid builder is never weakened to make
+   * malformed payments.
    */
   readonly buildForged?: (
     requirement: PaymentRequirementV2,
@@ -60,7 +69,7 @@ function asV2Requirement(value: MerchantPaymentRequirement): PaymentRequirementV
   return raw as PaymentRequirementV2;
 }
 
-function normalizeRequirement(raw: PaymentRequirementV2): MerchantPaymentRequirement {
+export function normalizeRequirement(raw: PaymentRequirementV2): MerchantPaymentRequirement {
   return {
     scheme: raw.scheme,
     network: raw.network,
@@ -79,6 +88,17 @@ function fromBuilt(payment: SolanaV2Payment): BuiltMerchantPayment {
 }
 
 export function createV2PaymentScheme(options: V2PaymentSchemeOptions): PaymentScheme {
+  const buildValidPayment = (requirement: MerchantPaymentRequirement): Promise<SolanaV2Payment> =>
+    buildSolanaV2Payment({
+      requirement: asV2Requirement(requirement),
+      ...(options.resource ? { resource: options.resource } : {}),
+      payer: options.payer,
+      getBlockhash: options.getBlockhash,
+      decimals: options.decimals,
+      ...(options.tokenProgramId ? { tokenProgramId: options.tokenProgramId } : {}),
+      ...(options.computeUnitLimit ? { computeUnitLimit: options.computeUnitLimit() } : {}),
+    });
+
   return {
     id: "v2",
     async fetchChallenge(target: Target, signal: AbortSignal): Promise<MerchantChallenge> {
@@ -92,22 +112,16 @@ export function createV2PaymentScheme(options: V2PaymentSchemeOptions): PaymentS
       };
     },
     async buildValid(requirement): Promise<BuiltMerchantPayment> {
-      const payment = await buildSolanaV2Payment({
-        requirement: asV2Requirement(requirement),
-        ...(options.resource ? { resource: options.resource } : {}),
-        payer: options.payer,
-        getBlockhash: options.getBlockhash,
-        decimals: options.decimals,
-        ...(options.tokenProgramId ? { tokenProgramId: options.tokenProgramId } : {}),
-      });
-      return fromBuilt(payment);
+      return fromBuilt(await buildValidPayment(requirement));
     },
     async buildForged(requirement, defect): Promise<BuiltMerchantPayment> {
-      const rawRequirement = asV2Requirement(requirement);
-      if (!options.buildForged) {
-        throw new Error("forged-payment builder is not configured");
+      if (options.buildForged) {
+        return fromBuilt(await options.buildForged(asV2Requirement(requirement), defect));
       }
-      return fromBuilt(await options.buildForged(rawRequirement, defect));
+      const valid = await buildValidPayment(requirement);
+      const header = forgeV2PaymentHeader(valid.header, defect);
+      // Reference the forged header itself: the transaction inside is the valid one, unchanged.
+      return { header, reference: createHash("sha256").update(header).digest("hex") };
     },
     async send(target, paymentHeader, signal): Promise<MerchantPaymentReply> {
       const reply = await sendPaymentV2(target, paymentHeader, signal);

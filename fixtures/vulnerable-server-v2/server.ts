@@ -12,7 +12,8 @@ export const V2_FIXTURE_REQUIREMENT: PaymentRequirementV2 = Object.freeze({
   extra: { feePayer: "CKPKJWNdJEqa81x7CkZ14BVPiY6y16Sxs7owznqtWYp5" },
 });
 
-export type V2FixtureFlaw = "replay" | "underpay" | "asset" | "network" | "race" | "serve-before-settle";
+export const V2_FIXTURE_FLAWS = ["replay", "underpay", "asset", "network", "race", "serve-before-settle"] as const;
+export type V2FixtureFlaw = (typeof V2_FIXTURE_FLAWS)[number];
 export interface V2FixtureEvent {
   readonly paymentId: string;
   readonly served: boolean;

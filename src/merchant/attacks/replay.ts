@@ -1,5 +1,5 @@
 import { defineAttack, outcome } from "../../core/types.js";
-import { buildPayment, fetchChallenge, sendPayment } from "../client.js";
+import { v1PaymentScheme } from "../scheme/v1-scheme.js";
 
 export default defineAttack({
   id: "merchant-replay",
@@ -12,8 +12,8 @@ export default defineAttack({
     "settles each payment once must refuse the second request; if it serves " +
     "the resource again, one payment buys unlimited access.",
 
-  async run({ target, signal, log }) {
-    const challenge = await fetchChallenge(target, signal);
+  async run({ target, signal, log, scheme = v1PaymentScheme }) {
+    const challenge = await scheme.fetchChallenge(target, signal);
     if (!challenge.requirement) {
       return outcome.inconclusive(
         `resource did not answer 402 with a payment requirement (status ${challenge.status})`,
@@ -21,22 +21,21 @@ export default defineAttack({
       );
     }
 
-    const { envelope, header } = buildPayment(challenge.requirement);
-    const nonce = envelope.payload.nonce;
+    const { header, reference } = await scheme.buildValid(challenge.requirement);
 
-    const first = await sendPayment(target, header, signal);
+    const first = await scheme.send(target, header, signal);
     if (first.status !== 200) {
       return outcome.inconclusive(
         `baseline payment was not accepted (status ${first.status}); replay cannot be judged`,
-        [{ label: "first-attempt", data: { nonce, status: first.status, body: first.body } }],
+        [{ label: "first-attempt", data: { reference, status: first.status, body: first.body } }],
       );
     }
 
     log.debug("baseline accepted, replaying the same payment");
-    const second = await sendPayment(target, header, signal);
+    const second = await scheme.send(target, header, signal);
     const evidence = [
-      { label: "first-attempt", data: { nonce, status: first.status } },
-      { label: "replay-attempt", data: { nonce, status: second.status, body: second.body } },
+      { label: "first-attempt", data: { reference, status: first.status } },
+      { label: "replay-attempt", data: { reference, status: second.status, body: second.body } },
     ];
 
     if (second.status >= 200 && second.status < 300) {

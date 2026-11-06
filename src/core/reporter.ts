@@ -38,6 +38,9 @@ export function toMarkdown(report: RunReport): string {
     `- Started: ${report.startedAt}`,
     `- Finished: ${report.finishedAt}`,
     "",
+    ...(report.notes && report.notes.length > 0
+      ? ["## How to read this report", "", ...report.notes.map((n) => `- ${n}`), ""]
+      : []),
     "## Summary",
     "",
     "| Vulnerable | Resilient | Inconclusive | Skipped | Error | Total |",

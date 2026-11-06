@@ -24,6 +24,8 @@ export const CATEGORIES = ["merchant", "agent"] as const;
 /** `merchant`: attacks a server that accepts x402 payments. `agent`: attacks a paying agent. */
 export type Category = (typeof CATEGORIES)[number];
 
+import type { PaymentScheme } from "../merchant/scheme/payment-scheme.js";
+
 /** A paid HTTP resource under test. Agent scenarios may ignore everything but `name`. */
 export interface Target {
   /** Human label used in reports. */
@@ -36,6 +38,13 @@ export interface Target {
   readonly network?: string;
   /** Extra headers sent with every request. Never written to reports. */
   readonly headers?: Readonly<Record<string, string>>;
+  /**
+   * A path (query string allowed) on which this server is known to fail settlement of a valid
+   * payment. Only the settlement attack uses it; without it that attack is skipped. It is a
+   * property of the server under test (a local fixture's switch, or a route the owner knows), not
+   * something x402 defines.
+   */
+  readonly failSettlementPath?: string;
 }
 
 export interface Logger {
@@ -50,6 +59,11 @@ export interface AttackContext {
   /** Aborted on timeout or cancellation. Attacks must pass it to every fetch. */
   readonly signal: AbortSignal;
   readonly log: Logger;
+  /**
+   * How merchant attacks build and send payments (V1 mock or V2 Solana). Absent means V1, so
+   * contexts built before schemes existed keep working. Agent scenarios ignore it.
+   */
+  readonly scheme?: PaymentScheme;
 }
 
 /** A labelled observation backing a verdict (request, response, balances...). */
@@ -128,4 +142,6 @@ export interface RunReport {
   readonly finishedAt: string;
   readonly results: readonly Result[];
   readonly summary: VerdictCounts;
+  /** Caveats a reader needs to interpret the verdicts (e.g. what a V2 run does not prove). */
+  readonly notes?: readonly string[];
 }

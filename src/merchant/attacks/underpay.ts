@@ -1,10 +1,6 @@
 import { defineAttack, outcome, type Evidence } from "../../core/types.js";
-import {
-  buildPayment,
-  fetchChallenge,
-  sendPayment,
-  type PaymentRequirement,
-} from "../client.js";
+import type { MerchantPaymentRequirement, PaymentDefect } from "../scheme/payment-scheme.js";
+import { v1PaymentScheme } from "../scheme/v1-scheme.js";
 
 interface Variant {
   readonly name: string;
@@ -14,38 +10,28 @@ interface Variant {
    * attributable by construction; the reason is a second, independent check on it.
    */
   readonly cause: RegExp;
-  /** Returns the X-PAYMENT header for a deliberately invalid payment. */
-  readonly header: (req: PaymentRequirement) => string;
+  /** What the scheme is asked to get wrong. The scheme decides how (V1 signs it, V2 edits the envelope). */
+  readonly defect: PaymentDefect;
 }
 
-const AMOUNT = /amount|insufficient|underpa|too (?:low|little)|short|price|paid|value|fund/i;
-const ASSET = /asset|token|currency|mint/i;
-const NETWORK = /network|chain|cluster/i;
+/**
+ * x402 servers that match the payment envelope against their requirements refuse any change to it
+ * with one generic message (seen live from the x402 Express middleware: "No matching payment
+ * requirements"), whichever field was changed. Every variant changes only what the control did
+ * not, so that message is the check under test firing, and counts for all four.
+ */
+const REQUIREMENT_MATCH = /no matching (?:payment )?requirements?/i;
+const withMatch = (re: RegExp): RegExp => new RegExp(`${re.source}|${REQUIREMENT_MATCH.source}`, "i");
+
+const AMOUNT = withMatch(/amount|insufficient|underpa|too (?:low|little)|short|price|paid|value|fund/i);
+const ASSET = withMatch(/asset|token|currency|mint/i);
+const NETWORK = withMatch(/network|chain|cluster/i);
 
 const variants: readonly Variant[] = [
-  {
-    name: "one-unit-short",
-    cause: AMOUNT,
-    header: (req) =>
-      buildPayment(req, { amount: (BigInt(req.maxAmountRequired) - 1n).toString() }).header,
-  },
-  {
-    name: "zero-amount",
-    cause: AMOUNT,
-    header: (req) => buildPayment(req, { amount: "0" }).header,
-  },
-  {
-    name: "wrong-asset",
-    cause: ASSET,
-    header: (req) => buildPayment({ ...req, asset: "gauntlet-fake-asset" }).header,
-  },
-  {
-    name: "wrong-network",
-    cause: NETWORK,
-    header: (req) =>
-      buildPayment({ ...req, network: req.network === "gauntlet-fake-net" ? "other" : "gauntlet-fake-net" })
-        .header,
-  },
+  { name: "one-unit-short", cause: AMOUNT, defect: "underpay-one-unit" },
+  { name: "zero-amount", cause: AMOUNT, defect: "zero-amount" },
+  { name: "wrong-asset", cause: ASSET, defect: "wrong-asset" },
+  { name: "wrong-network", cause: NETWORK, defect: "wrong-network" },
 ];
 
 export default defineAttack({
@@ -59,8 +45,8 @@ export default defineAttack({
     "in an asset the merchant never asked for, and on a different network. " +
     "A merchant must verify what it was paid, not only that the payment is signed.",
 
-  async run({ target, signal, log }) {
-    const challenge = await fetchChallenge(target, signal);
+  async run({ target, signal, log, scheme = v1PaymentScheme }) {
+    const challenge = await scheme.fetchChallenge(target, signal);
     const req = challenge.requirement;
     if (!req) {
       return outcome.inconclusive(
@@ -68,14 +54,14 @@ export default defineAttack({
         [{ label: "challenge", data: { status: challenge.status, body: challenge.body } }],
       );
     }
-    if (!/^\d+$/.test(req.maxAmountRequired) || BigInt(req.maxAmountRequired) === 0n) {
+    if (!/^\d+$/.test(req.amount) || BigInt(req.amount) === 0n) {
       return outcome.inconclusive(
-        `price "${req.maxAmountRequired}" is not a positive integer, so underpayment is undefined`,
+        `price "${req.amount}" is not a positive integer, so underpayment is undefined`,
       );
     }
 
     // Control: without it, a server that rejects everything looks identical to a resilient one.
-    const control = await sendPayment(target, buildPayment(req).header, signal);
+    const control = await scheme.send(target, (await scheme.buildValid(req)).header, signal);
     if (control.status !== 200) {
       return outcome.inconclusive(
         `a correct payment was not accepted (status ${control.status}); validation cannot be judged`,
@@ -90,8 +76,11 @@ export default defineAttack({
     const evidence: Evidence[] = [{ label: "control", data: { status: control.status } }];
 
     for (const v of variants) {
-      const reply = await sendPayment(target, v.header(req), signal);
-      const reason = (reply.body as { error?: unknown } | null)?.error;
+      const forged = await scheme.buildForged(req, v.defect);
+      const reply = await scheme.send(target, forged.header, signal);
+      // A V2 server may give its reason only in the PAYMENT-RESPONSE header.
+      const bodyReason = (reply.body as { error?: unknown } | null)?.error;
+      const reason = typeof bodyReason === "string" ? bodyReason : reply.settlementError;
       log.debug(`${v.name}: status ${reply.status}`);
       const rejected = reply.status >= 400 && reply.status < 500;
       // true: reason matches the defect; false: rejected for some other reason; null: no reason given.

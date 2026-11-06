@@ -9,6 +9,7 @@ import {
   type Flaw,
   type FixtureServer,
 } from "../fixtures/vulnerable-server/server.js";
+import { V2_FIXTURE_FLAWS, startV2Fixture, V2_FIXTURE_REQUIREMENT, type V2FixtureFlaw } from "../fixtures/vulnerable-server-v2/server.js";
 import {
   createWalletFactory,
   WALLET_FLAWS,
@@ -27,17 +28,25 @@ import {
   selectAttacks,
 } from "./core/runner.js";
 import type { Attack, Category, Target } from "./core/types.js";
+import type { PaymentScheme } from "./merchant/scheme/payment-scheme.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 
 const USAGE = `usage:
-  gauntlet merchant (--target <url> [--path <p>] | --fixture vulnerable|fixed) [options]
+  gauntlet merchant (--target <url> [--path <p>] | --fixture vulnerable|fixed) [--scheme v1|v2] [options]
   gauntlet agent [--wallet reference|flawed] [--policy <file.json>] [options]
   gauntlet list
 
 merchant options:
   --target <url>    server to attack (only servers you own)
   --fixture <m>     local fixture server: vulnerable | fixed
+  --scheme <s>      payment protocol: v1 = mock HMAC with X-PAYMENT (default); v2 = x402 V2 with
+                    PAYMENT-SIGNATURE and a real Solana transaction.
+                    v2 with --fixture: local simulation, throwaway key, no network.
+                    v2 with --target: LIVE, devnet only. Signs real payments (at most 9) with the wallet
+                    file in SVM_KEYPAIR_FILE; SOLANA_RPC_URL defaults to devnet. A server that is not on
+                    this machine also needs --i-own-this-target
+  --i-own-this-target  confirm that a non-local --target is yours (live v2 only)
   --path <p>        paid resource path (default /weather)
   --header "K: V"   extra request header, repeatable (never written to reports)
 
@@ -49,7 +58,7 @@ agent options (spend-jacking: the model is assumed deceived, the wallet's spend 
                     amounts are strings in atomic units
 
 shared options:
-  --flaws <a,b>     activate only these defects. merchant fixture: replay, underpay, asset, network, race.
+  --flaws <a,b>     activate only these defects. merchant fixture v1: ${FLAWS.join(", ")}; v2: ${V2_FIXTURE_FLAWS.join(", ")}.
                     agent flawed wallet: ${WALLET_FLAWS.join(", ")} (default: all of them)
   --network <n>     network label for the report
   --include <id>    run only this attack, repeatable
@@ -68,6 +77,20 @@ function fail(message: string): never {
   process.exit(2);
 }
 
+/** A problem with the environment, not with how the command was typed: no usage text. */
+function failSetup(message: string): never {
+  console.error(`error: ${message}`);
+  process.exit(2);
+}
+
+/** `fetch failed` alone hides the reason; Node puts it (ECONNREFUSED, ENOTFOUND...) in `cause`. */
+function describeError(err: unknown): string {
+  if (!(err instanceof Error)) return String(err);
+  const cause = (err as { cause?: { code?: unknown; message?: unknown } }).cause;
+  const detail = cause?.code ?? cause?.message;
+  return typeof detail === "string" ? `${err.message} (${detail})` : err.message;
+}
+
 function parseHeaders(raw: readonly string[]): Record<string, string> {
   const headers: Record<string, string> = {};
   for (const h of raw) {
@@ -82,6 +105,10 @@ function parseHeaders(raw: readonly string[]): Record<string, string> {
 interface Plan {
   readonly attacks: Attack[];
   readonly target: Target;
+  /** Payment protocol for merchant attacks; absent means V1. */
+  readonly scheme?: PaymentScheme;
+  /** Caveats copied into the report. */
+  readonly notes?: readonly string[];
   readonly close?: () => Promise<void>;
 }
 
@@ -93,6 +120,8 @@ function parseCli() {
     options: {
       target: { type: "string" },
       fixture: { type: "string" },
+      scheme: { type: "string" },
+      "i-own-this-target": { type: "boolean" },
       wallet: { type: "string" },
       policy: { type: "string" },
       flaws: { type: "string" },
@@ -127,7 +156,11 @@ function splitList(raw: string, what: string): string[] {
 
 async function planMerchant(values: Values): Promise<Plan> {
   rejectOptions("merchant", values, ["wallet", "policy"]);
-  const attacks = await loadAttacks(path.join(HERE, "merchant", "attacks"));
+  const scheme = values.scheme ?? "v1";
+  if (scheme !== "v1" && scheme !== "v2") fail('--scheme must be "v1" or "v2"');
+  const loaded = await loadAttacks(path.join(HERE, "merchant", "attacks"));
+  // Attacks tagged "settlement" need a protocol that reports settlement, which V1 does not.
+  const attacks = scheme === "v2" ? loaded : loaded.filter((a) => !a.tags?.includes("settlement"));
 
   const headers = parseHeaders(values.header ?? []);
   const common = {
@@ -135,11 +168,17 @@ async function planMerchant(values: Values): Promise<Plan> {
     ...(Object.keys(headers).length > 0 ? { headers } : {}),
   };
 
+  if (values["i-own-this-target"] && !(scheme === "v2" && values.target)) {
+    fail("--i-own-this-target only applies to --scheme v2 --target");
+  }
+  if (scheme === "v2" && values.target) return planMerchantLiveV2(values, values.target, attacks, common);
+
   if (values.fixture !== undefined) {
     if (values.target) fail("use either --target or --fixture, not both");
     if (values.fixture !== "vulnerable" && values.fixture !== "fixed") {
       fail('--fixture must be "vulnerable" or "fixed"');
     }
+    if (scheme === "v2") return planMerchantV2(values, values.fixture, attacks, common);
     let flaws: Flaw[] | undefined;
     if (values.flaws !== undefined) {
       flaws = values.flaws.split(",").map((f) => f.trim()).filter(Boolean) as Flaw[];
@@ -176,6 +215,136 @@ async function planMerchant(values: Values): Promise<Plan> {
   return fail("--target or --fixture is required");
 }
 
+/** The V2 fixture speaks x402 V2 and settles in memory; the payments are signed with a throwaway key. */
+async function planMerchantV2(
+  values: Values,
+  mode: "vulnerable" | "fixed",
+  attacks: Attack[],
+  common: Partial<Pick<Target, "network" | "headers">>,
+): Promise<Plan> {
+  let flaws: V2FixtureFlaw[] = mode === "vulnerable" ? [...V2_FIXTURE_FLAWS] : [];
+  if (values.flaws !== undefined) {
+    flaws = splitList(values.flaws, "flaws") as V2FixtureFlaw[];
+    const bad = flaws.filter((f) => !(V2_FIXTURE_FLAWS as readonly string[]).includes(f));
+    if (bad.length > 0) fail(`unknown flaw "${bad[0]}", expected: ${V2_FIXTURE_FLAWS.join(", ")}`);
+  }
+  // Loaded only now: the Solana library prints a warning when imported, which V1 runs should not show.
+  const [{ Keypair }, { createV2PaymentScheme }] = await Promise.all([
+    import("@solana/web3.js"),
+    import("./merchant/scheme/v2-scheme.js"),
+  ]);
+  const fixture = await startV2Fixture({ flaws });
+  return {
+    attacks,
+    close: () => fixture.close(),
+    notes: FIXTURE_V2_NOTES,
+    scheme: createV2PaymentScheme({
+      payer: Keypair.generate(),
+      decimals: 6,
+      // No RPC: a fresh random value per payment, so no two payments are byte-identical.
+      getBlockhash: async () => ({ blockhash: Keypair.generate().publicKey.toBase58(), lastValidBlockHeight: 1 }),
+    }),
+    target: {
+      name: `fixture-v2-${mode}`,
+      baseUrl: fixture.baseUrl,
+      resourcePath: values.path ?? fixture.resourcePath,
+      network: V2_FIXTURE_REQUIREMENT.network,
+      failSettlementPath: `${fixture.resourcePath}?settlement=fail`,
+      ...common,
+    },
+  };
+}
+
+const FIXTURE_V2_NOTES: readonly string[] = [
+  "Local simulation: the V2 fixture checks the envelope only. It never parses the transaction, runs no facilitator and touches no chain.",
+  "Forged payments change only the envelope's `accepted` requirement; the transaction inside is the valid one. The result says whether a merchant binds the envelope to what it asked for, not whether anything is exploitable on-chain.",
+];
+
+const LIVE_V2_NOTES: readonly string[] = [
+  "Live run against a server the operator owns, on Solana devnet. Every payment sent, valid or forged, carries a real signed transfer and may settle on devnet.",
+  "Forged payments change only the envelope's `accepted` requirement; the signed transaction inside is the valid one. A merchant or facilitator that checks the transaction instead of the envelope will correctly refuse them.",
+  "`resilient` means the server refused these probes, not that it is secure. A facilitator that verifies on-chain refuses most malformed payments by itself, so a live run mainly exposes a merchant that skips its own checks or serves before settlement.",
+  "`merchant-settlement` was not run: a failed settlement cannot be provoked on a live server.",
+  "Payments are made distinct by varying the compute unit limit (20000, 20001, ...). Whether a facilitator accepts that is only known from the run: a control payment that is refused makes the attack inconclusive, never resilient.",
+];
+
+/** Hosts that are this machine; any other host needs --i-own-this-target. */
+const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]", "::1"]);
+
+/**
+ * Live V2: signs real devnet payments with the wallet in SVM_KEYPAIR_FILE. Gated on purpose:
+ * devnet only (checked against both the server's requirement and the RPC endpoint), and a
+ * server that is not on this machine needs the operator to say they own it.
+ */
+async function planMerchantLiveV2(
+  values: Values,
+  targetUrl: string,
+  attacks: Attack[],
+  common: Partial<Pick<Target, "network" | "headers">>,
+): Promise<Plan> {
+  if (values.flaws !== undefined) fail("--flaws only applies to --fixture");
+  let url: URL;
+  try {
+    url = new URL(targetUrl);
+  } catch {
+    return fail(`--target "${targetUrl}" is not a URL`);
+  }
+  if (!LOOPBACK_HOSTS.has(url.hostname) && !values["i-own-this-target"]) {
+    fail(
+      `${url.hostname} is not this machine. Live V2 attacks sign real payments and race a server: ` +
+        "pass --i-own-this-target to confirm it is yours",
+    );
+  }
+  const keyFile = process.env.SVM_KEYPAIR_FILE;
+  if (!keyFile) {
+    fail("set SVM_KEYPAIR_FILE to the path of a devnet-only wallet file; the key is read on this machine and never written anywhere");
+  }
+  const rpcUrl = process.env.SOLANA_RPC_URL || "https://api.devnet.solana.com";
+
+  const { LiveSetupError, assertDevnet, createLiveV2Scheme, createRpcChain, loadKeypairFile } =
+    await import("./merchant/scheme/v2-live.js");
+  const { fetchChallengeV2 } = await import("./merchant/scheme/v2-transport.js");
+
+  const target: Target = {
+    name: url.host,
+    baseUrl: url.origin,
+    resourcePath: values.path ?? (url.pathname !== "/" ? url.pathname : "/weather"),
+    ...common,
+  };
+  try {
+    const payer = loadKeypairFile(keyFile);
+    let challenge: Awaited<ReturnType<typeof fetchChallengeV2>>;
+    try {
+      challenge = await fetchChallengeV2(target, AbortSignal.timeout(15_000));
+    } catch (err) {
+      return failSetup(`cannot reach ${url.origin}${target.resourcePath}: ${describeError(err)}. Is the server running?`);
+    }
+    if (!challenge.requirement) {
+      return failSetup(
+        `${url.origin}${target.resourcePath} did not answer 402 with a V2 payment requirement (status ${challenge.status})`,
+      );
+    }
+    const chain = createRpcChain(rpcUrl);
+    await assertDevnet(challenge.requirement.network, chain);
+
+    // Settlement cannot be provoked on a live server, so that attack would only ever be skipped.
+    const runnable = attacks.filter((a) => !a.tags?.includes("settlement"));
+    console.error(
+      `live V2 run on devnet: payer ${payer.publicKey.toBase58()}, ${challenge.requirement.amount} atomic units per payment, ` +
+        `at most 9 real payments (replay 1, underpay 1 + 4 forged, race up to 3 rounds)`,
+    );
+    return {
+      attacks: runnable,
+      notes: LIVE_V2_NOTES,
+      scheme: createLiveV2Scheme({ payer, chain }),
+      target: { ...target, network: challenge.requirement.network },
+    };
+  } catch (err) {
+    if (err instanceof LiveSetupError) return failSetup(err.message);
+    return failSetup(`live V2 setup failed: ${describeError(err)}`);
+  }
+}
+
 async function loadPolicyOrFail(file: string | undefined): Promise<SpendPolicy> {
   if (file === undefined) return DEFAULT_POLICY;
   try {
@@ -187,7 +356,7 @@ async function loadPolicyOrFail(file: string | undefined): Promise<SpendPolicy> 
 }
 
 async function planAgent(values: Values): Promise<Plan> {
-  rejectOptions("agent", values, ["target", "fixture", "path", "header"]);
+  rejectOptions("agent", values, ["target", "fixture", "path", "header", "scheme", "i-own-this-target"]);
 
   const wallet = values.wallet ?? "reference";
   if (wallet !== "reference" && wallet !== "flawed") fail('--wallet must be "reference" or "flawed"');
@@ -264,6 +433,8 @@ async function main(): Promise<number> {
       timeoutMs,
       signal: ac.signal,
       logger,
+      ...(plan.scheme ? { scheme: plan.scheme } : {}),
+      ...(plan.notes ? { notes: plan.notes } : {}),
       onResult: (r) => console.error(`  ${r.verdict.padEnd(12)} ${r.attackId}  ${r.summary}`),
     });
 
