@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { after, before, describe, it } from "node:test";
@@ -10,6 +11,18 @@ import type { RunReport } from "../src/core/types.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const CLI = path.join(ROOT, "src", "cli.ts");
+
+/** A TCP port nothing is listening on: bind port 0, read it, release it. */
+function freePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const srv = createServer();
+    srv.once("error", reject);
+    srv.listen(0, "127.0.0.1", () => {
+      const { port } = srv.address() as { port: number };
+      srv.close((err) => (err ? reject(err) : resolve(port)));
+    });
+  });
+}
 
 interface Cli {
   readonly code: number;
@@ -139,13 +152,15 @@ describe("gauntlet merchant --scheme v2 --target: setup problems", () => {
     const { Keypair } = await import("@solana/web3.js");
     const keyFile = path.join(tmp, "wallet.json");
     await writeFile(keyFile, JSON.stringify([...Keypair.generate().secretKey]));
-    // Port 9 (discard) has nothing listening: the connection is refused.
+    // A port that was free a moment ago and has nothing listening: the connection is refused.
+    // (Not port 9: fetch treats it as a "bad port" and fails before connecting, on newer Node.)
+    const port = await freePort();
     const r = await cli(
-      ["merchant", "--scheme", "v2", "--target", "http://127.0.0.1:9", "--out", outDir()],
+      ["merchant", "--scheme", "v2", "--target", `http://127.0.0.1:${port}`, "--out", outDir()],
       { SVM_KEYPAIR_FILE: keyFile },
     );
     assert.equal(r.code, 2, r.stdout);
-    assert.match(r.stderr, /cannot reach http:\/\/127\.0\.0\.1:9\/weather: fetch failed \(ECONNREFUSED\)/);
+    assert.match(r.stderr, new RegExp(`cannot reach http://127\\.0\\.0\\.1:${port}/weather: fetch failed \\(ECONNREFUSED\\)`));
     assert.equal(r.stderr.includes("usage:"), false, r.stderr);
   });
 });
