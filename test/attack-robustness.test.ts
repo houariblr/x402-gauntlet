@@ -100,6 +100,29 @@ describe("merchant-race: repeated rounds", () => {
     assert.equal(r.evidence.length, 2);
   });
 
+  it("says in the verdict when a round needed a new payment", async () => {
+    const seenNonces: string[] = [];
+    const served = new Set<string>();
+    const stub = await startStub((nonce) => {
+      if (!seenNonces.includes(nonce)) seenNonces.push(nonce);
+      if (seenNonces.indexOf(nonce) === 1) return { status: 402, error: "settlement_pending" }; // 2nd payment refused
+      if (served.has(nonce)) return { status: 402, error: "payment already used" };
+      served.add(nonce);
+      return { status: 200 };
+    });
+    const r = await runAttack("merchant-race", stub.baseUrl);
+    assert.equal(r.verdict, "resilient");
+    assert.match(r.summary, /1 earlier payment\(s\) were refused and replaced \(round 2: 1; reasons given: "settlement_pending"\)/);
+    assert.match(r.summary, /4 payments were signed in all/);
+  });
+
+  it("keeps the plain verdict when no round needed a new payment", async () => {
+    const fixture: FixtureServer = await startFixtureServer({ mode: "fixed" });
+    toClose.push(fixture);
+    const r = await runAttack("merchant-race", fixture.baseUrl, fixture.resourcePath);
+    assert.equal(r.summary, "exactly 1 of 10 concurrent requests was served in each of 3 rounds");
+  });
+
   it("is inconclusive when a later round is never accepted", async () => {
     const seen = new Set<string>();
     const served = new Set<string>();

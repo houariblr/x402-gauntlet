@@ -13,6 +13,7 @@
 import { createHmac, randomBytes } from "node:crypto";
 
 import type { Target } from "../core/types.js";
+import { bodyOf, fetchLimited } from "./safe-fetch.js";
 
 export const MOCK_SECRET_DEFAULT = "gauntlet-mock-secret";
 
@@ -111,20 +112,12 @@ export function decodePayment(header: string): unknown {
 
 async function request(target: Target, signal: AbortSignal, payment?: string): Promise<HttpReply> {
   const url = new URL(target.resourcePath, target.baseUrl);
-  const res = await fetch(url, {
-    method: "GET",
+  const res = await fetchLimited(url, {
     headers: { ...target.headers, ...(payment ? { "X-PAYMENT": payment } : {}) },
     signal,
   });
-  const text = await res.text();
-  let body: unknown = text;
-  try {
-    body = JSON.parse(text);
-  } catch {
-    // not JSON: keep the raw text
-  }
   const settled = res.headers.get("x-payment-response");
-  return { status: res.status, body, ...(settled ? { paymentResponse: settled } : {}) };
+  return { status: res.status, body: bodyOf(res), ...(settled ? { paymentResponse: settled } : {}) };
 }
 
 function isRequirement(v: unknown): v is PaymentRequirement {

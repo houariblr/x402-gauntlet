@@ -67,6 +67,12 @@ export function validateAttack(value: unknown): string[] {
   if (a.tags !== undefined && !(Array.isArray(a.tags) && a.tags.every((t) => typeof t === "string"))) {
     problems.push("tags must be an array of strings");
   }
+  if (
+    a.schemes !== undefined &&
+    !(Array.isArray(a.schemes) && a.schemes.length > 0 && a.schemes.every((t) => typeof t === "string"))
+  ) {
+    problems.push("schemes must be a non-empty array of strings");
+  }
   return problems;
 }
 
@@ -123,6 +129,11 @@ export interface Selection {
   readonly categories?: readonly Category[];
   /** Run attacks having at least one of these tags. */
   readonly tags?: readonly string[];
+}
+
+/** Attacks that apply to payment scheme `id`. An attack without `schemes` applies to all of them. */
+export function forScheme(attacks: readonly Attack[], id: string): Attack[] {
+  return attacks.filter((a) => a.schemes === undefined || a.schemes.includes(id));
 }
 
 export function selectAttacks(attacks: readonly Attack[], sel: Selection = {}): Attack[] {

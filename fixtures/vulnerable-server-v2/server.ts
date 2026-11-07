@@ -1,6 +1,7 @@
-import { createHash } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import { once } from "node:events";
+import { createHash } from "node:crypto";
+import { transactionKey } from "../../src/merchant/scheme/tx-key.js";
 import { decodeHeader, encodeHeader, PAYMENT_REQUIRED_HEADER, PAYMENT_RESPONSE_HEADER, PAYMENT_SIGNATURE_HEADER, type PaymentRequirementV2 } from "../../src/merchant/scheme/v2-transport.js";
 
 export const V2_FIXTURE_REQUIREMENT: PaymentRequirementV2 = Object.freeze({
@@ -12,7 +13,7 @@ export const V2_FIXTURE_REQUIREMENT: PaymentRequirementV2 = Object.freeze({
   extra: { feePayer: "CKPKJWNdJEqa81x7CkZ14BVPiY6y16Sxs7owznqtWYp5" },
 });
 
-export const V2_FIXTURE_FLAWS = ["replay", "underpay", "asset", "network", "race", "serve-before-settle"] as const;
+export const V2_FIXTURE_FLAWS = ["replay", "underpay", "asset", "network", "race", "serve-before-settle", "header-ledger", "trust-envelope"] as const;
 export type V2FixtureFlaw = (typeof V2_FIXTURE_FLAWS)[number];
 export interface V2FixtureEvent {
   readonly paymentId: string;
@@ -45,6 +46,9 @@ function json(res: import("node:http").ServerResponse, status: number, body: unk
 /** Local-only protocol simulator. It never submits a transaction to Solana. */
 export async function startV2Fixture(options: V2FixtureOptions = {}): Promise<RunningV2Fixture> {
   const flaws = new Set(options.flaws ?? []);
+  // Loaded here, not at the top: it pulls in the Solana library, which the CLI's V1 runs must not load
+  // (the CLI imports this file only for its flaw list and requirement).
+  const { inspectTransfer } = await import("../../src/merchant/scheme/tx-inspect.js");
   const requirement = options.requirement ?? V2_FIXTURE_REQUIREMENT;
   const used = new Set<string>();
   const events: V2FixtureEvent[] = [];
@@ -75,7 +79,12 @@ export async function startV2Fixture(options: V2FixtureOptions = {}): Promise<Ru
       return;
     }
 
-    const paymentId = createHash("sha256").update(signature).digest("hex");
+    // A payment is its signed transaction, not the header around it: the sender controls the
+    // header's key order, whitespace, extra fields and base64 spelling (see tx-key.ts).
+    // `header-ledger` is the planted defect: remember payments by the header's bytes instead.
+    const paymentId = flaws.has("header-ledger")
+      ? createHash("sha256").update(signature).digest("hex")
+      : transactionKey(tx);
     const accepted = envelope.accepted;
     let reason = "";
     const amountIsCanonical = typeof accepted?.amount === "string" && /^(0|[1-9][0-9]*)$/.test(accepted.amount);
@@ -89,6 +98,14 @@ export async function startV2Fixture(options: V2FixtureOptions = {}): Promise<Ru
       reason = "amount-mismatch";
     } else if (!amountIsCanonical) {
       reason = "invalid-amount";
+    } else if (!flaws.has("trust-envelope")) {
+      // What was PAID is in the signed transaction; the envelope only says what the sender claims.
+      // `trust-envelope` is the planted defect: believe the envelope and never read the transaction.
+      // `underpay` and `asset` skip their half of this check as well as the envelope's.
+      const transfer = inspectTransfer(tx);
+      if (!transfer) reason = "invalid-transaction";
+      else if (!flaws.has("asset") && transfer.mint !== requirement.asset) reason = "asset-mismatch";
+      else if (!flaws.has("underpay") && transfer.amount !== BigInt(requirement.amount)) reason = "amount-mismatch";
     }
 
     if (reason) {

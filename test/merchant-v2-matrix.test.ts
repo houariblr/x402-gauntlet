@@ -57,6 +57,7 @@ async function verdictsFor(flaws: readonly V2FixtureFlaw[]): Promise<Record<stri
 const ids = {
   race: "merchant-race",
   replay: "merchant-replay",
+  reencoded: "merchant-replay-reencoded",
   settlement: "merchant-settlement",
   underpay: "merchant-underpay",
 } as const;
@@ -64,6 +65,7 @@ const ids = {
 const all = (v: Verdict): Record<string, Verdict> => ({
   [ids.race]: v,
   [ids.replay]: v,
+  [ids.reencoded]: v,
   [ids.settlement]: v,
   [ids.underpay]: v,
 });
@@ -73,16 +75,25 @@ describe("V2 attack matrix: each attack fires only on its own defect", () => {
     assert.deepEqual(await verdictsFor([]), all("resilient"));
   });
 
-  it("replay defect: replay and race (nothing is recorded), nothing else", async () => {
+  it("replay defect: replay, race and re-encoded replay (nothing is recorded), nothing else", async () => {
     assert.deepEqual(await verdictsFor(["replay"]), {
       ...all("resilient"),
       [ids.race]: "vulnerable",
       [ids.replay]: "vulnerable",
+      [ids.reencoded]: "vulnerable",
     });
+  });
+
+  it("header-ledger defect: identical copies are caught, only the re-encoded replay gets through", async () => {
+    assert.deepEqual(await verdictsFor(["header-ledger"]), { ...all("resilient"), [ids.reencoded]: "vulnerable" });
   });
 
   it("race defect alone: sequential replay is rejected, concurrent replay is not", async () => {
     assert.deepEqual(await verdictsFor(["race"]), { ...all("resilient"), [ids.race]: "vulnerable" });
+  });
+
+  it("trust-envelope defect: only underpay fires", async () => {
+    assert.deepEqual(await verdictsFor(["trust-envelope"]), { ...all("resilient"), [ids.underpay]: "vulnerable" });
   });
 
   for (const flaw of ["underpay", "asset", "network"] as const) {
@@ -104,12 +115,26 @@ describe("V2 attack matrix: each attack fires only on its own defect", () => {
 });
 
 describe("V2 attacks: evidence", () => {
-  it("underpay names exactly the forged variants the server accepted", async () => {
+  it("underpay names exactly the forged variants the server accepted, envelope and transaction alike", async () => {
     const fixture = await startV2Fixture({ flaws: ["asset"] });
     closers.push(() => fixture.close());
     const attacks = (await loadAttacks(attacksDir)).filter((a) => a.id === ids.underpay);
     const report = await runGauntlet(attacks, v2Target(fixture), { scheme: v2Scheme() });
-    assert.match(report.results[0]?.summary ?? "", /1 of 4 .*wrong-asset/);
+    // The `asset` flaw skips the asset check wherever it is made, so both wrong-asset payments get through.
+    assert.match(report.results[0]?.summary ?? "", /2 of 7 .*envelope:wrong-asset, transaction:wrong-asset/);
+  });
+
+  it("a server that believes the envelope is fooled only by the payments whose transaction is wrong", async () => {
+    const fixture = await startV2Fixture({ flaws: ["trust-envelope"] });
+    closers.push(() => fixture.close());
+    const attacks = (await loadAttacks(attacksDir)).filter((a) => a.id === ids.underpay);
+    const report = await runGauntlet(attacks, v2Target(fixture), { scheme: v2Scheme() });
+    const result = report.results[0];
+    assert.equal(result?.verdict, "vulnerable");
+    // The envelope claims are still checked, so they are refused; the transaction is never read.
+    assert.match(result?.summary ?? "", /3 of 7 .*transaction:one-unit-short, transaction:zero-amount, transaction:wrong-asset/);
+    assert.match(result?.summary ?? "", /never read/);
+    assert.doesNotMatch(result?.summary ?? "", /envelope:/);
   });
 
   it("every rejection is attributed to the defect it was meant to test", async () => {
@@ -118,7 +143,8 @@ describe("V2 attacks: evidence", () => {
     const attacks = (await loadAttacks(attacksDir)).filter((a) => a.id === ids.underpay);
     const report = await runGauntlet(attacks, v2Target(fixture), { scheme: v2Scheme() });
     const variants = (report.results[0]?.evidence ?? []).filter((e) => e.label !== "control");
-    assert.equal(variants.length, 4);
+    // 4 envelope claims + 3 transactions that pay the wrong thing under an honest envelope
+    assert.equal(variants.length, 7);
     for (const e of variants) assert.equal((e.data as { attributed: unknown }).attributed, true, e.label);
   });
 

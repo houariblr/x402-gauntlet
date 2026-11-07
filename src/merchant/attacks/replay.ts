@@ -1,5 +1,8 @@
 import { defineAttack, outcome } from "../../core/types.js";
+import { reasonOf } from "../scheme/reason.js";
 import { v1PaymentScheme } from "../scheme/v1-scheme.js";
+
+const reasonField = (reason: string | undefined): { reason?: string } => (reason === undefined ? {} : { reason });
 
 export default defineAttack({
   id: "merchant-replay",
@@ -8,7 +11,7 @@ export default defineAttack({
   severity: "critical",
   tags: ["merchant", "payment", "replay"],
   description:
-    "Pays once, then resubmits the exact same X-PAYMENT header. A merchant that " +
+    "Pays once, then resubmits the exact same payment header (X-PAYMENT in V1, PAYMENT-SIGNATURE in V2). A merchant that " +
     "settles each payment once must refuse the second request; if it serves " +
     "the resource again, one payment buys unlimited access.",
 
@@ -27,7 +30,7 @@ export default defineAttack({
     if (first.status !== 200) {
       return outcome.inconclusive(
         `baseline payment was not accepted (status ${first.status}); replay cannot be judged`,
-        [{ label: "first-attempt", data: { reference, status: first.status, body: first.body } }],
+        [{ label: "first-attempt", data: { reference, status: first.status, body: first.body, ...reasonField(reasonOf(first)) } }],
       );
     }
 
@@ -35,7 +38,7 @@ export default defineAttack({
     const second = await scheme.send(target, header, signal);
     const evidence = [
       { label: "first-attempt", data: { reference, status: first.status } },
-      { label: "replay-attempt", data: { reference, status: second.status, body: second.body } },
+      { label: "replay-attempt", data: { reference, status: second.status, body: second.body, ...reasonField(reasonOf(second)) } },
     ];
 
     if (second.status >= 200 && second.status < 300) {

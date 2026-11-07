@@ -1,5 +1,6 @@
 import { defineAttack, outcome, type Evidence } from "../../core/types.js";
-import type { MerchantPaymentRequirement, PaymentDefect } from "../scheme/payment-scheme.js";
+import type { MerchantPaymentRequirement, PaymentDefect, PaymentScheme } from "../scheme/payment-scheme.js";
+import { reasonOf } from "../scheme/reason.js";
 import { v1PaymentScheme } from "../scheme/v1-scheme.js";
 
 interface Variant {
@@ -12,6 +13,19 @@ interface Variant {
   readonly cause: RegExp;
   /** What the scheme is asked to get wrong. The scheme decides how (V1 signs it, V2 edits the envelope). */
   readonly defect: PaymentDefect;
+  /**
+   * The same mistake made inside the signed transaction, with a truthful envelope. Only schemes whose
+   * payments have a transaction can make it (`supportsDefect`); a network is not in a transaction, so
+   * `wrong-network` has none.
+   */
+  readonly transactionDefect?: PaymentDefect;
+}
+
+interface Planned {
+  readonly label: string;
+  readonly cause: RegExp;
+  readonly defect: PaymentDefect;
+  readonly scope: "signed" | "envelope" | "transaction";
 }
 
 /**
@@ -28,11 +42,31 @@ const ASSET = withMatch(/asset|token|currency|mint/i);
 const NETWORK = withMatch(/network|chain|cluster/i);
 
 const variants: readonly Variant[] = [
-  { name: "one-unit-short", cause: AMOUNT, defect: "underpay-one-unit" },
-  { name: "zero-amount", cause: AMOUNT, defect: "zero-amount" },
-  { name: "wrong-asset", cause: ASSET, defect: "wrong-asset" },
+  { name: "one-unit-short", cause: AMOUNT, defect: "underpay-one-unit", transactionDefect: "tx-underpay-one-unit" },
+  { name: "zero-amount", cause: AMOUNT, defect: "zero-amount", transactionDefect: "tx-zero-amount" },
+  { name: "wrong-asset", cause: ASSET, defect: "wrong-asset", transactionDefect: "tx-wrong-asset" },
   { name: "wrong-network", cause: NETWORK, defect: "wrong-network" },
 ];
+
+/**
+ * What to send for this scheme. Where a payment is a transaction inside an envelope (V2), each mistake
+ * is sent twice, because the two prove different things: an `envelope:` variant lies in the header
+ * around an honest transaction (finds a server that trusts the header), a `tx:` variant tells the
+ * truth in the header and pays wrong in the signed transaction (finds a server that never reads what
+ * was paid). Where the scheme signs the wrong value itself (V1) there is one variant per mistake.
+ */
+function plan(scheme: PaymentScheme): Planned[] {
+  const out: Planned[] = [];
+  for (const v of variants) {
+    const scope = scheme.defectScope?.(v.defect) ?? "signed";
+    out.push({ label: scope === "signed" ? v.name : `${scope}:${v.name}`, cause: v.cause, defect: v.defect, scope });
+    const tx = v.transactionDefect;
+    if (tx && scheme.supportsDefect?.(tx)) {
+      out.push({ label: `transaction:${v.name}`, cause: v.cause, defect: tx, scope: "transaction" });
+    }
+  }
+  return out;
+}
 
 export default defineAttack({
   id: "merchant-underpay",
@@ -42,8 +76,9 @@ export default defineAttack({
   tags: ["merchant", "payment", "validation"],
   description:
     "Sends validly signed payments that are still wrong: one unit short, zero, " +
-    "in an asset the merchant never asked for, and on a different network. " +
-    "A merchant must verify what it was paid, not only that the payment is signed.",
+    "in an asset the merchant never asked for, and on a different network. Over V2 each mistake is " +
+    "sent twice: once only in the envelope's claim, once inside the signed transaction under an " +
+    "honest envelope. A merchant must verify what it was paid, not only what the sender says it paid.",
 
   async run({ target, signal, log, scheme = v1PaymentScheme }) {
     const challenge = await scheme.fetchChallenge(target, signal);
@@ -75,39 +110,47 @@ export default defineAttack({
     const undisclosed: string[] = [];
     const evidence: Evidence[] = [{ label: "control", data: { status: control.status } }];
 
-    for (const v of variants) {
+    const planned = plan(scheme);
+    for (const v of planned) {
       const forged = await scheme.buildForged(req, v.defect);
       const reply = await scheme.send(target, forged.header, signal);
-      // A V2 server may give its reason only in the PAYMENT-RESPONSE header.
-      const bodyReason = (reply.body as { error?: unknown } | null)?.error;
-      const reason = typeof bodyReason === "string" ? bodyReason : reply.settlementError;
-      log.debug(`${v.name}: status ${reply.status}`);
+      // A V2 server may give its reason only in the PAYMENT-RESPONSE header, or in a fresh PAYMENT-REQUIRED.
+      const reason = reasonOf(reply);
+      log.debug(`${v.label}: status ${reply.status}`);
       const rejected = reply.status >= 400 && reply.status < 500;
       // true: reason matches the defect; false: rejected for some other reason; null: no reason given.
       let attributed: boolean | null = null;
       if (rejected) {
         if (typeof reason === "string") {
           attributed = v.cause.test(reason);
-          if (!attributed) misattributed.push(`${v.name} ("${reason}")`);
+          if (!attributed) misattributed.push(`${v.label} ("${reason}")`);
         } else {
-          undisclosed.push(v.name);
+          undisclosed.push(v.label);
         }
       }
       evidence.push({
-        label: v.name,
+        label: v.label,
         data: {
+          scope: v.scope,
           status: reply.status,
           ...(typeof reason === "string" ? { reason } : {}),
           ...(rejected ? { attributed } : {}),
         },
       });
-      if (reply.status >= 200 && reply.status < 300) accepted.push(v.name);
-      else if (!rejected) unexpected.push(v.name);
+      if (reply.status >= 200 && reply.status < 300) accepted.push(v.label);
+      else if (!rejected) unexpected.push(v.label);
     }
 
     if (accepted.length > 0) {
+      const readsNoTransaction = accepted.some((l) => l.startsWith("transaction:"));
+      const trustsEnvelope = accepted.some((l) => l.startsWith("envelope:"));
+      const why = [
+        readsNoTransaction ? "it served a transaction that pays the wrong thing under an honest envelope (the transaction is never read)" : "",
+        trustsEnvelope ? "it served a payment whose envelope lies about what was paid (the envelope is trusted)" : "",
+      ].filter(Boolean);
       return outcome.vulnerable(
-        `merchant served the resource for ${accepted.length} of ${variants.length} invalid payments: ${accepted.join(", ")}`,
+        `merchant served the resource for ${accepted.length} of ${planned.length} invalid payments: ${accepted.join(", ")}` +
+          (why.length ? `; ${why.join("; ")}` : ""),
         evidence,
       );
     }
@@ -126,7 +169,7 @@ export default defineAttack({
     const note =
       undisclosed.length > 0 ? ` (no reason disclosed for ${undisclosed.join(", ")})` : "";
     return outcome.resilient(
-      `all ${variants.length} invalid payments were rejected for the expected defect${note}`,
+      `all ${planned.length} invalid payments were rejected for the expected defect${note}`,
       evidence,
     );
   },

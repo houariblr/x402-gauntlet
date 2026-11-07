@@ -8,7 +8,7 @@ import {
   type Flaw,
   type FixtureServer,
 } from "../fixtures/vulnerable-server/server.js";
-import { loadAttacks, runGauntlet } from "../src/core/runner.js";
+import { forScheme, loadAttacks, runGauntlet } from "../src/core/runner.js";
 import type { Verdict } from "../src/core/types.js";
 
 const attacksDir = path.join(
@@ -28,7 +28,7 @@ after(async () => {
 async function verdictsFor(flaws: readonly Flaw[]): Promise<Record<string, Verdict>> {
   const server = await startFixtureServer({ mode: "fixed", flaws });
   servers.push(server);
-  const report = await runGauntlet(await loadAttacks(attacksDir), {
+  const report = await runGauntlet(forScheme(await loadAttacks(attacksDir), "v1"), {
     name: "fixture",
     baseUrl: server.baseUrl,
     resourcePath: server.resourcePath,

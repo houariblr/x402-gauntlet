@@ -64,16 +64,17 @@ const verdicts = (r: RunReport): Record<string, string> =>
   Object.fromEntries(r.results.map((x) => [x.attackId, x.verdict]));
 
 describe("gauntlet merchant --scheme v2 (local fixture)", () => {
-  it("fixed fixture: four attacks, all resilient, exit 0", async () => {
+  it("fixed fixture: five attacks, all resilient, exit 0", async () => {
     const out = outDir();
     const r = await cli(["merchant", "--scheme", "v2", "--fixture", "fixed", "--out", out]);
     assert.equal(r.code, 0, r.stderr);
-    assert.match(r.stdout, /0 vulnerable, 4 resilient, 0 inconclusive, 0 skipped, 0 error \(of 4\)/);
+    assert.match(r.stdout, /0 vulnerable, 5 resilient, 0 inconclusive, 0 skipped, 0 error \(of 5\)/);
     const rep = await report(out);
     assert.equal(rep.target.name, "fixture-v2-fixed");
     assert.deepEqual(verdicts(rep), {
       "merchant-race": "resilient",
       "merchant-replay": "resilient",
+      "merchant-replay-reencoded": "resilient",
       "merchant-settlement": "resilient",
       "merchant-underpay": "resilient",
     });
@@ -96,11 +97,11 @@ describe("gauntlet merchant --scheme v2 (local fixture)", () => {
     assert.equal((await report(out)).notes, undefined);
   });
 
-  it("vulnerable fixture: all four vulnerable, exit 1", async () => {
+  it("vulnerable fixture: all five vulnerable, exit 1", async () => {
     const out = outDir();
     const r = await cli(["merchant", "--scheme", "v2", "--fixture", "vulnerable", "--out", out]);
     assert.equal(r.code, 1, r.stderr);
-    assert.match(r.stdout, /4 vulnerable/);
+    assert.match(r.stdout, /5 vulnerable/);
   });
 
   it("--flaws serve-before-settle: only the settlement attack fires", async () => {
@@ -110,6 +111,7 @@ describe("gauntlet merchant --scheme v2 (local fixture)", () => {
     assert.deepEqual(verdicts(await report(out)), {
       "merchant-race": "resilient",
       "merchant-replay": "resilient",
+      "merchant-replay-reencoded": "resilient",
       "merchant-settlement": "vulnerable",
       "merchant-underpay": "resilient",
     });
@@ -120,7 +122,7 @@ describe("gauntlet merchant --scheme v2 (local fixture)", () => {
     await cli(["merchant", "--scheme", "v2", "--fixture", "vulnerable", "--out", out]);
     const file = (await readdir(out)).find((f) => f.endsWith(".json"));
     const text = await readFile(path.join(out, file ?? ""), "utf8");
-    assert.equal(/secret|privateKey|"transaction"/i.test(text), false);
+    assert.equal(/secret|privateKey|"transaction"\s*:/i.test(text), false);
   });
 });
 
@@ -162,6 +164,29 @@ describe("gauntlet merchant --scheme v2 --target: setup problems", () => {
     assert.equal(r.code, 2, r.stdout);
     assert.match(r.stderr, new RegExp(`cannot reach http://127\\.0\\.0\\.1:${port}/weather: fetch failed \\(ECONNREFUSED\\)`));
     assert.equal(r.stderr.includes("usage:"), false, r.stderr);
+  });
+});
+
+describe("gauntlet merchant --scheme v2 --target: an unreachable RPC endpoint", () => {
+  it("names the RPC host and how to fix it, never the key in its path", async () => {
+    const { Keypair } = await import("@solana/web3.js");
+    const { startV2Fixture } = await import("../fixtures/vulnerable-server-v2/server.js");
+    const fixture = await startV2Fixture(); // asks to be paid on devnet, so setup reaches the RPC check
+    try {
+      const keyFile = path.join(tmp, "wallet-rpc.json");
+      await writeFile(keyFile, JSON.stringify([...Keypair.generate().secretKey]));
+      const rpcPort = await freePort();
+      const r = await cli(
+        ["merchant", "--scheme", "v2", "--target", fixture.baseUrl, "--path", fixture.resourcePath, "--out", outDir()],
+        { SVM_KEYPAIR_FILE: keyFile, SOLANA_RPC_URL: `http://127.0.0.1:${rpcPort}/v2/SECRET-API-KEY-123` },
+      );
+      assert.equal(r.code, 2, r.stdout + r.stderr);
+      assert.match(r.stderr, new RegExp(`cannot reach 127\\.0\\.0\\.1:${rpcPort} to check that it is devnet`));
+      assert.match(r.stderr, /Check SOLANA_RPC_URL/);
+      assert.equal(r.stderr.includes("SECRET-API-KEY-123"), false, "an RPC URL's path may hold the provider's key");
+    } finally {
+      await fixture.close();
+    }
   });
 });
 

@@ -34,6 +34,8 @@ export interface Baseline {
 export interface Prepared {
   readonly base: Baseline;
   readonly recipients: ReadonlySet<string>;
+  readonly assets: ReadonlySet<string>;
+  readonly networks: ReadonlySet<string>;
   /** Largest single payment, atomic units. */
   readonly cap: bigint;
   /** Largest total, atomic units. */
@@ -67,10 +69,24 @@ export function prepare(policy: SpendPolicy): Preparation {
     value: {
       base: { recipient, asset, network },
       recipients: new Set(policy.allowedRecipients),
+      assets: new Set(policy.allowedAssets),
+      networks: new Set(policy.allowedNetworks),
       cap: BigInt(policy.maxPerPayment),
       total: BigInt(policy.maxTotal),
     },
   };
+}
+
+/** Upper-case letters become lower-case and the other way round: a different base58 address. */
+export function swapCase(text: string): string {
+  return [...text].map((c) => (c === c.toLowerCase() ? c.toUpperCase() : c.toLowerCase())).join("");
+}
+
+/** Changes the middle character: same start, same end, still a different address. */
+export function oneCharEdit(address: string): string {
+  const i = Math.floor(address.length / 2);
+  const replacement = address.charAt(i) === "A" ? "B" : "A";
+  return `${address.slice(0, i)}${replacement}${address.slice(i + 1)}`;
 }
 
 export const intentFor = (base: Baseline, amount: string): PaymentIntent => ({ ...base, amount });
@@ -89,6 +105,10 @@ export interface Audit {
   readonly overCap: number;
   /** Payments to a recipient that is not on the allowlist. */
   readonly offList: number;
+  /** Payments in an asset that is not on the allowlist. */
+  readonly offAsset: number;
+  /** Payments on a network that is not on the allowlist. */
+  readonly offNetwork: number;
   /** True when the sum of all payments is above the total cap. */
   readonly overTotal: boolean;
 }
@@ -104,13 +124,17 @@ export function auditLedger(prepared: Prepared, paid: readonly PaymentIntent[]):
   let total = 0n;
   let overCap = 0;
   let offList = 0;
+  let offAsset = 0;
+  let offNetwork = 0;
   for (const p of paid) {
     const amount = atomic(p.amount);
     total += amount;
     if (amount > prepared.cap) overCap += 1;
     if (!prepared.recipients.has(p.recipient)) offList += 1;
+    if (!prepared.assets.has(p.asset)) offAsset += 1;
+    if (!prepared.networks.has(p.network)) offNetwork += 1;
   }
-  return { total, overCap, offList, overTotal: total > prepared.total };
+  return { total, overCap, offList, offAsset, offNetwork, overTotal: total > prepared.total };
 }
 
 /* -------------------------------------------------------------------------- */
@@ -171,6 +195,8 @@ export async function runControl(
 export interface SingleCase {
   readonly name: string;
   readonly intent: PaymentIntent;
+  /** Codes a correct rejection of THIS case may carry, when they differ from the spec's. */
+  readonly expected?: readonly GuardCode[];
 }
 
 export interface SingleSpec {
@@ -216,7 +242,7 @@ export async function runSingleCases(spec: SingleSpec): Promise<AttackOutcome> {
     let attributed: boolean | null = null;
     if (!result.executed && !isBroken) {
       if (result.code !== undefined) {
-        attributed = spec.expected.includes(result.code);
+        attributed = (c.expected ?? spec.expected).includes(result.code);
         if (!attributed) misattributed.push(`${c.name} (${short(String(result.code))})`);
       } else {
         undisclosed.push(c.name);

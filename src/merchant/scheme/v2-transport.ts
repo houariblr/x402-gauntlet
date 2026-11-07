@@ -14,6 +14,7 @@
  */
 
 import type { Target } from "../../core/types.js";
+import { bodyOf, fetchLimited } from "../safe-fetch.js";
 
 export const PAYMENT_REQUIRED_HEADER = "payment-required";
 export const PAYMENT_SIGNATURE_HEADER = "payment-signature";
@@ -133,6 +134,18 @@ export interface HttpReplyV2 {
   readonly status: number;
   readonly body: unknown;
   readonly settlement?: PaymentResponseV2;
+  /** The `error` a refusal's `PAYMENT-REQUIRED` header carries, when the server explains itself there. */
+  readonly requiredError?: string;
+}
+
+function errorOfRequiredHeader(header: string | null): string | undefined {
+  if (header === null) return undefined;
+  try {
+    const error = (decodeHeader<unknown>(header) as { error?: unknown } | null)?.error;
+    return typeof error === "string" ? error : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 async function request(target: Target, signal: AbortSignal, signature?: string): Promise<{
@@ -142,24 +155,16 @@ async function request(target: Target, signal: AbortSignal, signature?: string):
   responseHeader: string | null;
 }> {
   const url = new URL(target.resourcePath, target.baseUrl);
-  const res = await fetch(url, {
-    method: "GET",
+  const res = await fetchLimited(url, {
     headers: {
       ...target.headers,
       ...(signature ? { [PAYMENT_SIGNATURE_HEADER]: signature } : {}),
     },
     signal,
   });
-  const text = await res.text();
-  let body: unknown = text;
-  try {
-    body = JSON.parse(text);
-  } catch {
-    // not JSON: keep the raw text
-  }
   return {
     status: res.status,
-    body,
+    body: bodyOf(res),
     requiredHeader: res.headers.get(PAYMENT_REQUIRED_HEADER),
     responseHeader: res.headers.get(PAYMENT_RESPONSE_HEADER),
   };
@@ -182,5 +187,8 @@ export async function sendPaymentV2(
     status: reply.status,
     body: reply.body,
     settlement: parseSettlement(reply.responseHeader),
+    ...(errorOfRequiredHeader(reply.requiredHeader) !== undefined
+      ? { requiredError: errorOfRequiredHeader(reply.requiredHeader) as string }
+      : {}),
   };
 }

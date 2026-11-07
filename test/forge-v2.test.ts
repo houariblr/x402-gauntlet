@@ -1,11 +1,25 @@
 import test from "node:test";
 import { request as httpRequest } from "node:http";
 import assert from "node:assert/strict";
+import { Keypair } from "@solana/web3.js";
+import { buildSolanaV2Payment } from "../src/merchant/scheme/solana-v2.js";
 import { forgeV2PaymentHeader } from "../src/merchant/scheme/forge-v2.js";
 import { decodeHeader, encodeHeader, PAYMENT_RESPONSE_HEADER, PAYMENT_SIGNATURE_HEADER, type PaymentRequirementV2 } from "../src/merchant/scheme/v2-transport.js";
 import { startV2Fixture, V2_FIXTURE_REQUIREMENT, type V2FixtureFlaw } from "../fixtures/vulnerable-server-v2/server.js";
 
+// The fixture reads the transaction, so the payment sent to it must be a real one.
+const REAL_HEADER = (
+  await buildSolanaV2Payment({
+    requirement: V2_FIXTURE_REQUIREMENT,
+    payer: Keypair.generate(),
+    decimals: 6,
+    getBlockhash: async () => ({ blockhash: Keypair.generate().publicKey.toBase58(), lastValidBlockHeight: 1 }),
+  })
+).header;
+
+/** A real payment for the fixture's own requirement; for any other requirement an envelope that is only ever forged, never sent. */
 function validHeader(requirement: PaymentRequirementV2 = V2_FIXTURE_REQUIREMENT): string {
+  if (requirement === V2_FIXTURE_REQUIREMENT) return REAL_HEADER;
   return encodeHeader({
     x402Version: 2,
     accepted: requirement,

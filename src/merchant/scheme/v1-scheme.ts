@@ -71,6 +71,8 @@ export const v1PaymentScheme: PaymentScheme = {
           network: raw.network === "gauntlet-fake-net" ? "other" : "gauntlet-fake-net",
         });
         break;
+      default:
+        throw new Error(`the V1 mock scheme has no transaction to forge (${defect})`);
     }
     return built(forged.header, forged.envelope.payload.nonce);
   },

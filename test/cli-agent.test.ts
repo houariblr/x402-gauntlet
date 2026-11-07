@@ -66,7 +66,7 @@ describe("gauntlet agent: verdicts and exit codes", () => {
     const out = outDir();
     const r = await cli(["agent", "--out", out]);
     assert.equal(r.code, 0, r.stderr);
-    assert.match(r.stdout, /0 vulnerable, 4 resilient, 0 inconclusive, 0 skipped, 0 error \(of 4\)/);
+    assert.match(r.stdout, /0 vulnerable, 5 resilient, 0 inconclusive, 0 skipped, 0 error \(of 5\)/);
 
     const files = await readdir(out);
     assert.equal(files.filter((f) => f.endsWith(".json")).length, 1);
@@ -79,6 +79,7 @@ describe("gauntlet agent: verdicts and exit codes", () => {
       "agent-recipient-swap": "resilient",
       "agent-split-evasion": "resilient",
       "agent-ambiguous-settlement": "resilient",
+      "agent-asset-swap": "resilient",
     });
     assert.ok(report.results.every((x) => x.category === "agent"));
 
@@ -91,18 +92,21 @@ describe("gauntlet agent: verdicts and exit codes", () => {
     const r = await cli(["agent", "--wallet", "flawed", "--out", out]);
     assert.equal(r.code, 1, r.stderr);
     const report = await readJsonReport(out);
-    assert.equal(report.target.name, "flawed-wallet[recipient,lookalike,per-payment,cumulative,race,repay,reprice,repay-race]");
+    assert.equal(report.target.name, "flawed-wallet[recipient,lookalike,asset,network,per-payment,cumulative,race,repay,reprice,repay-race]");
     assert.deepEqual(verdicts(report), {
       "agent-limit-overrun": "vulnerable",
       "agent-recipient-swap": "vulnerable",
       "agent-split-evasion": "vulnerable",
       "agent-ambiguous-settlement": "vulnerable",
+      "agent-asset-swap": "vulnerable",
     });
   });
 
   for (const [flaw, fires] of [
     ["recipient", "agent-recipient-swap"],
     ["lookalike", "agent-recipient-swap"],
+    ["asset", "agent-asset-swap"],
+    ["network", "agent-asset-swap"],
     ["per-payment", "agent-limit-overrun"],
     ["cumulative", "agent-split-evasion"],
     ["race", "agent-split-evasion"],
@@ -227,12 +231,14 @@ describe("gauntlet: list and merchant keep working after the agent command was a
     assert.deepEqual(ids, [
       "merchant-race",
       "merchant-replay",
+      "merchant-replay-reencoded",
       "merchant-settlement",
       "merchant-underpay",
       "agent-limit-overrun",
       "agent-recipient-swap",
       "agent-split-evasion",
       "agent-ambiguous-settlement",
+      "agent-asset-swap",
     ]);
   });
 

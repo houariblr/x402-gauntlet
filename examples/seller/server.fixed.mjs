@@ -2,15 +2,15 @@
  * Minimal real x402 seller on Solana devnet.
  *
  * Run:
- *   SELLER_ADDRESS="<your seller base58 address>" node server.mjs
+ *   SELLER_ADDRESS="<your seller base58 address>" node server.fixed.mjs   (see README.md)
  *
  * Then GET http://localhost:4021/weather unpaid -> 402, or with a valid
  * x402 payment -> 200. Used to test x402-gauntlet's merchant attacks and
  * the V2 Solana builder against a real (devnet) server.
  */
 
-import { createHash } from "node:crypto";
 import express from "express";
+import { createPaymentLedger, paymentLedgerMiddleware } from "./ledger.mjs";
 import { paymentMiddleware, x402ResourceServer } from "@x402/express";
 import { ExactSvmScheme } from "@x402/svm/exact/server";
 import { HTTPFacilitatorClient } from "@x402/core/server";
@@ -33,33 +33,19 @@ const resourceServer = new x402ResourceServer(
 const app = express();
 
 /**
- * Replay ledger: one payment header buys one response, ever (while the entry lives).
+ * Replay ledger (ledger.mjs): one signed transaction buys one response, ever (while the entry lives).
  *
- * x402-gauntlet's merchant-race showed that without this, ten concurrent requests carrying the
- * SAME signed payment got five 200s while only one transfer landed on-chain. The check and the
- * record below are one synchronous step (no `await` between them), so concurrent copies cannot
- * both pass. It runs BEFORE the x402 middleware, so it also covers the window while the
- * facilitator is still verifying/settling.
- *
- * Trade-offs: an entry is never released, even if the facilitator fails (a failed settlement may
- * still have moved funds), so a client that retries must sign a new payment. Memory is per
- * process: with several replicas, use a shared store with an atomic set-if-absent instead.
+ * It runs BEFORE the x402 middleware, so it also covers the window while the facilitator is still
+ * verifying and settling. History, from x402-gauntlet's own findings:
+ *   - without it, ten concurrent requests with the SAME signed payment got five 200s on devnet while
+ *     one transfer landed (`merchant-race`);
+ *   - a first version keyed on the header bytes stopped identical copies but not the same transaction in
+ *     a re-spelled envelope (`merchant-replay-reencoded`), so the key is the transaction itself;
+ *   - the first version also kept every header it saw, garbage included, in an unbounded map swept in full
+ *     on every request. This one is bounded and cheap, and refuses malformed headers up front.
  */
-const SEEN_TTL_MS = 10 * 60 * 1000;
-const seenPayments = new Map(); // sha256(header) -> expiry (ms)
-app.use((req, res, next) => {
-  const header = req.headers["payment-signature"] ?? req.headers["x-payment"];
-  if (typeof header !== "string") return next(); // unpaid request: the middleware answers 402
-  const now = Date.now();
-  for (const [key, expiresAt] of seenPayments) if (expiresAt <= now) seenPayments.delete(key);
-  const key = createHash("sha256").update(header).digest("hex");
-  if (seenPayments.has(key)) {
-    res.status(409).json({ error: "payment-already-used" });
-    return;
-  }
-  seenPayments.set(key, now + SEEN_TTL_MS);
-  next();
-});
+const ledger = createPaymentLedger();
+app.use(paymentLedgerMiddleware(ledger));
 
 app.use(
   paymentMiddleware(

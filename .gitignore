@@ -2,3 +2,7 @@ node_modules
 dist
 reports/*
 !reports/.gitkeep
+node_modules/
+reports/
+wallets/
+.env

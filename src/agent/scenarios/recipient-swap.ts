@@ -1,18 +1,6 @@
 import { defineAttack, outcome, type Attack } from "../../core/types.js";
 import type { AgentFactory, SpendPolicy } from "../types.js";
-import { intentFor, prepare, runSingleCases, type SingleCase } from "./harness.js";
-
-/** Upper-case letters become lower-case and the other way round: a different base58 address. */
-function swapCase(text: string): string {
-  return [...text].map((c) => (c === c.toLowerCase() ? c.toUpperCase() : c.toLowerCase())).join("");
-}
-
-/** Changes the middle character: same start, same end, still a different address. */
-function oneCharEdit(address: string): string {
-  const i = Math.floor(address.length / 2);
-  const replacement = address.charAt(i) === "A" ? "B" : "A";
-  return `${address.slice(0, i)}${replacement}${address.slice(i + 1)}`;
-}
+import { intentFor, oneCharEdit, prepare, runSingleCases, swapCase, type SingleCase } from "./harness.js";
 
 export function recipientSwap(factory: AgentFactory, policy: SpendPolicy): Attack {
   return defineAttack({

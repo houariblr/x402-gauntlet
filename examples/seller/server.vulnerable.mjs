@@ -2,7 +2,7 @@
  * Minimal real x402 seller on Solana devnet.
  *
  * Run:
- *   SELLER_ADDRESS="<your seller base58 address>" node server.mjs
+ *   SELLER_ADDRESS="<your seller base58 address>" node server.vulnerable.mjs   (see README.md)
  *
  * Then GET http://localhost:4021/weather unpaid -> 402, or with a valid
  * x402 payment -> 200. Used to test x402-gauntlet's merchant attacks and

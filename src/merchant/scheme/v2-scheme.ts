@@ -14,7 +14,8 @@ import {
   type PaymentRequirementV2,
   type ResourceDescriptor,
 } from "./v2-transport.js";
-import { forgeV2PaymentHeader } from "./forge-v2.js";
+import { forgeV2PaymentHeader, reencodeV2PaymentHeader } from "./forge-v2.js";
+import { forgeV2TransactionPayment, isTransactionDefect } from "./forge-tx-v2.js";
 import {
   buildSolanaV2Payment,
   type BlockhashProvider,
@@ -88,16 +89,17 @@ function fromBuilt(payment: SolanaV2Payment): BuiltMerchantPayment {
 }
 
 export function createV2PaymentScheme(options: V2PaymentSchemeOptions): PaymentScheme {
+  const buildOptions = (requirement: MerchantPaymentRequirement) => ({
+    requirement: asV2Requirement(requirement),
+    ...(options.resource ? { resource: options.resource } : {}),
+    payer: options.payer,
+    getBlockhash: options.getBlockhash,
+    decimals: options.decimals,
+    ...(options.tokenProgramId ? { tokenProgramId: options.tokenProgramId } : {}),
+    ...(options.computeUnitLimit ? { computeUnitLimit: options.computeUnitLimit() } : {}),
+  });
   const buildValidPayment = (requirement: MerchantPaymentRequirement): Promise<SolanaV2Payment> =>
-    buildSolanaV2Payment({
-      requirement: asV2Requirement(requirement),
-      ...(options.resource ? { resource: options.resource } : {}),
-      payer: options.payer,
-      getBlockhash: options.getBlockhash,
-      decimals: options.decimals,
-      ...(options.tokenProgramId ? { tokenProgramId: options.tokenProgramId } : {}),
-      ...(options.computeUnitLimit ? { computeUnitLimit: options.computeUnitLimit() } : {}),
-    });
+    buildSolanaV2Payment(buildOptions(requirement));
 
   return {
     id: "v2",
@@ -118,11 +120,18 @@ export function createV2PaymentScheme(options: V2PaymentSchemeOptions): PaymentS
       if (options.buildForged) {
         return fromBuilt(await options.buildForged(asV2Requirement(requirement), defect));
       }
+      if (isTransactionDefect(defect)) {
+        return fromBuilt(await forgeV2TransactionPayment(buildOptions(requirement), defect));
+      }
       const valid = await buildValidPayment(requirement);
       const header = forgeV2PaymentHeader(valid.header, defect);
       // Reference the forged header itself: the transaction inside is the valid one, unchanged.
       return { header, reference: createHash("sha256").update(header).digest("hex") };
     },
+    reencode: (paymentHeader) => reencodeV2PaymentHeader(paymentHeader),
+    // A custom forge builder can only be trusted with what it was written for: the envelope defects.
+    supportsDefect: (defect) => !options.buildForged || !isTransactionDefect(defect),
+    defectScope: (defect) => (isTransactionDefect(defect) ? "transaction" : "envelope"),
     async send(target, paymentHeader, signal): Promise<MerchantPaymentReply> {
       const reply = await sendPaymentV2(target, paymentHeader, signal);
       return {
@@ -132,6 +141,7 @@ export function createV2PaymentScheme(options: V2PaymentSchemeOptions): PaymentS
         ...(reply.settlement?.errorReason
           ? { settlementError: reply.settlement.errorReason }
           : {}),
+        ...(reply.requiredError ? { requiredError: reply.requiredError } : {}),
       };
     },
   };

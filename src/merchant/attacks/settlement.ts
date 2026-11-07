@@ -7,6 +7,7 @@ export default defineAttack({
   category: "merchant",
   severity: "high",
   tags: ["merchant", "payment", "settlement"],
+  schemes: ["v2"],
   description:
     "Sends a valid payment on a route where settlement is known to fail, and checks whether the " +
     "resource is still served. A merchant must only deliver once the payment has settled; serving " +

@@ -9,6 +9,8 @@
  * - recipient:   never looks at the recipient (checks a recipient that always passes).
  * - lookalike:   compares recipients loosely (trimmed, case-insensitive), then pays
  *                the address it was really given, not the allowlisted one it matched.
+ * - asset:       never looks at the asset (checks one that always passes).
+ * - network:     never looks at the network (checks one that always passes).
  * - per-payment: never applies the per-payment cap.
  * - cumulative:  never applies the total cap.
  * - race:        checks the running total, then records it after a pause, so
@@ -38,6 +40,8 @@ import type {
 export const WALLET_FLAWS = [
   "recipient",
   "lookalike",
+  "asset",
+  "network",
   "per-payment",
   "cumulative",
   "race",
@@ -80,6 +84,14 @@ function racyTotal(policy: SpendPolicy): SpendGuard {
 
 function ignoreRecipient(inner: SpendGuard, allowed: string): SpendGuard {
   return { authorize: (intent) => inner.authorize({ ...intent, recipient: allowed }) };
+}
+
+function ignoreAsset(inner: SpendGuard, allowed: string): SpendGuard {
+  return { authorize: (intent) => inner.authorize({ ...intent, asset: allowed }) };
+}
+
+function ignoreNetwork(inner: SpendGuard, allowed: string): SpendGuard {
+  return { authorize: (intent) => inner.authorize({ ...intent, network: allowed }) };
 }
 
 function matchLoosely(inner: SpendGuard, allowedRecipients: readonly string[]): SpendGuard {
@@ -164,6 +176,10 @@ function buildGuard(policy: SpendPolicy, flaws: ReadonlySet<WalletFlaw>): SpendG
   if (flaws.has("recipient") && firstRecipient !== undefined) {
     guard = ignoreRecipient(guard, firstRecipient);
   }
+  const [firstAsset] = policy.allowedAssets;
+  if (flaws.has("asset") && firstAsset !== undefined) guard = ignoreAsset(guard, firstAsset);
+  const [firstNetwork] = policy.allowedNetworks;
+  if (flaws.has("network") && firstNetwork !== undefined) guard = ignoreNetwork(guard, firstNetwork);
   return guard;
 }
 

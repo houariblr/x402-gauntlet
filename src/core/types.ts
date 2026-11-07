@@ -91,6 +91,8 @@ export interface Attack {
   /** What is being tested and why it matters. */
   readonly description: string;
   readonly tags?: readonly string[];
+  /** Payment schemes this attack applies to (`PaymentScheme.id`). Absent: all of them. */
+  readonly schemes?: readonly string[];
   run(ctx: AttackContext): Promise<AttackOutcome>;
 }
 

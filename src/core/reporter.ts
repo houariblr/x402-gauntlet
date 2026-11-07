@@ -7,7 +7,19 @@ export function toJson(report: RunReport): string {
   return `${JSON.stringify(report, null, 2)}\n`;
 }
 
-const cell = (s: string): string => s.replace(/\|/g, "\\|").replace(/\s*\n\s*/g, " ");
+/**
+ * Text that may carry something a target sent (a refusal reason, an error message) must not turn
+ * into Markdown or HTML in a report a person opens: no links, images, tags or headings. Newlines
+ * and other control characters become spaces; the characters that start those constructs are escaped.
+ */
+// eslint-disable-next-line no-control-regex
+const CONTROL = /[\u0000-\u001f\u007f\u2028\u2029]+/g;
+export const inline = (s: string): string =>
+  s
+    .replace(CONTROL, " ")
+    .replace(/[\\`<>[\]|]/g, (c) => (c === "<" ? "&lt;" : c === ">" ? "&gt;" : `\\${c}`));
+
+const cell = inline;
 
 /** A code fence longer than any backtick run inside `text`, so evidence cannot break out of it. */
 function fence(text: string): string {
@@ -16,9 +28,9 @@ function fence(text: string): string {
 }
 
 function details(r: Result): string {
-  const lines = [`### ${r.attackId} — ${r.verdict}`, "", r.summary, ""];
+  const lines = [`### ${r.attackId} — ${r.verdict}`, "", inline(r.summary), ""];
   lines.push(`- Severity: ${r.severity}`, `- Category: ${r.category}`, `- Duration: ${r.durationMs} ms`);
-  if (r.error) lines.push(`- Error: ${r.error.name}: ${r.error.message}`);
+  if (r.error) lines.push(`- Error: ${inline(`${r.error.name}: ${r.error.message}`)}`);
   for (const e of r.evidence) {
     const body = JSON.stringify(e.data, null, 2) ?? "null";
     const f = fence(body);

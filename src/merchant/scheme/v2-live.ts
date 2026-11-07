@@ -21,6 +21,8 @@ import type {
   PaymentScheme,
 } from "./payment-scheme.js";
 import { DEFAULT_COMPUTE_UNIT_LIMIT, type BlockhashProvider } from "./solana-v2.js";
+import { reencodeV2PaymentHeader } from "./forge-v2.js";
+import { isTransactionDefect } from "./forge-tx-v2.js";
 import { createV2PaymentScheme, normalizeRequirement } from "./v2-scheme.js";
 import { fetchChallengeV2, type ResourceDescriptor } from "./v2-transport.js";
 
@@ -170,6 +172,9 @@ export function createLiveV2Scheme(options: LiveV2Options): PaymentScheme {
       await pace();
       return inner.buildForged(requirement, defect);
     },
+    reencode: (paymentHeader) => reencodeV2PaymentHeader(paymentHeader),
+    supportsDefect: () => true,
+    defectScope: (defect) => (isTransactionDefect(defect) ? "transaction" : "envelope"),
     send(target, paymentHeader, signal): Promise<MerchantPaymentReply> {
       return base.send(target, paymentHeader, signal);
     },

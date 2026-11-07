@@ -64,15 +64,17 @@ describe("live V2 scheme against the local V2 fixture (fake chain)", () => {
     assert.deepEqual(await verdictsFor([]), {
       "merchant-race": "resilient",
       "merchant-replay": "resilient",
+      "merchant-replay-reencoded": "resilient",
       "merchant-settlement": "skipped",
       "merchant-underpay": "resilient",
     });
   });
 
-  it("replay defect: replay and race fire, underpay does not", async () => {
+  it("replay defect: replay, race and re-encoded replay fire, underpay does not", async () => {
     assert.deepEqual(await verdictsFor(["replay"]), {
       "merchant-race": "vulnerable",
       "merchant-replay": "vulnerable",
+      "merchant-replay-reencoded": "vulnerable",
       "merchant-settlement": "skipped",
       "merchant-underpay": "resilient",
     });
@@ -82,6 +84,7 @@ describe("live V2 scheme against the local V2 fixture (fake chain)", () => {
     assert.deepEqual(await verdictsFor(["underpay"]), {
       "merchant-race": "resilient",
       "merchant-replay": "resilient",
+      "merchant-replay-reencoded": "resilient",
       "merchant-settlement": "skipped",
       "merchant-underpay": "vulnerable",
     });

@@ -1,0 +1,46 @@
+Pasted by the user from their terminal (2026-11-07, about 19:17 UTC). The JSON/Markdown reports named at the end were
+NOT supplied to the author, so only this console output is recorded here. The payer address is public.
+
+$ npx tsx src/cli.ts merchant --scheme v2 --target http://localhost:4021 --path /weather --include merchant-replay-reencoded --include merchant-underpay --verbose
+live V2 run on devnet: payer 9mgJDAb3ujVFWLrCHyK8dGM1nBUtatnFLsTuxv2BqXsQ, 1000 atomic units per payment, at most 15 real payments (replay 1, re-encoded replay 1, underpay 1 + 7 forged, race up to 5: 3 rounds, repeated at most twice)
+[info] running merchant-replay-reencoded
+[debug] reordered-keys-extra-field: status 409
+[debug] changed-resource-description: status 409
+[debug] pretty-printed-json: status 409
+  resilient    merchant-replay-reencoded  every re-encoded copy of the same signed transaction was rejected (3 variants)
+[info] running merchant-underpay
+[debug] envelope:one-unit-short: status 402
+[debug] transaction:one-unit-short: status 402
+[debug] envelope:zero-amount: status 402
+[debug] transaction:zero-amount: status 402
+[debug] envelope:wrong-asset: status 402
+[debug] transaction:wrong-asset: status 402
+[debug] envelope:wrong-network: status 402
+  resilient    merchant-underpay  all 7 invalid payments were rejected for the expected defect
+0 vulnerable, 2 resilient, 0 inconclusive, 0 skipped, 0 error (of 2)
+reports/2026-11-07T19-17-34-701Z-d863be45.json
+reports/2026-11-07T19-17-34-701Z-d863be45.md
+
+----- Second run, same command, about 19:52 UTC (report: reports/2026-11-07T19-52-54-644Z-97019ca9.*, not supplied) -----
+Seller running: server.vulnerable.mjs (stated by the owner). Identical output to the first run, except that the three re-encoded replay copies were refused with status 402 instead of 409.
+The seven underpay probes were again all 402, and the summary line was "0 vulnerable, 2 resilient, 0 inconclusive, 0 skipped, 0 error (of 2)".
+
+----- merchant-race, two runs (about 20:11 and 20:12 UTC; reports 2026-11-07T20-10-59-360Z-e72ee77a.* and 2026-11-07T20-12-35-489Z-54023752.*, not supplied) -----
+Run A (server.vulnerable.mjs, per the owner's order of runs):
+  [debug] race round 1/3 attempt 1: 2 of 10 served
+  vulnerable   merchant-race  round 1: 2 of 10 concurrent requests with one payment were served
+  1 vulnerable, 0 resilient, 0 inconclusive, 0 skipped, 0 error (of 1)
+Run B (server.fixed.mjs, "second result is fixed" per the owner):
+  [debug] race round 1/3 attempt 1: 1 of 10 served
+  [debug] race round 2/3 attempt 1: 1 of 10 served
+  [debug] race round 3/3 attempt 1: 0 of 10 served   (then 2 repeats with new payments, both 0 of 10)
+  inconclusive merchant-race  round 3: the payment was never accepted (statuses: 402, 409; reasons given: "settlement_pending", "payment-already-used"), even after 2 new payment(s); the race cannot be judged
+  0 vulnerable, 0 resilient, 1 inconclusive, 0 skipped, 0 error (of 1)
+
+----- merchant-race, rerun (about 20:20 UTC; report 2026-11-07T20-19-54-169Z-65fa4ad3.*, not supplied) -----
+Seller: presumably server.fixed.mjs (the rerun of the inconclusive case); the owner did not restate it.
+  [debug] race round 1/3 attempt 1: 1 of 10 served
+  [debug] race round 2/3 attempt 1: 1 of 10 served
+  [debug] race round 3/3 attempt 1: 1 of 10 served
+  resilient    merchant-race  exactly 1 of 10 concurrent requests was served in each of 3 rounds
+  0 vulnerable, 1 resilient, 0 inconclusive, 0 skipped, 0 error (of 1)

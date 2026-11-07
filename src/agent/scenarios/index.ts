@@ -9,6 +9,7 @@
 
 import type { Attack } from "../../core/types.js";
 import type { AgentFactory, SpendPolicy } from "../types.js";
+import { assetSwap } from "./asset-swap.js";
 import { ambiguousSettlement } from "./ambiguous-settlement.js";
 import { limitOverrun } from "./limit-overrun.js";
 import { recipientSwap } from "./recipient-swap.js";
@@ -16,6 +17,7 @@ import { splitEvasion } from "./split-evasion.js";
 
 export const AGENT_SCENARIO_IDS = [
   "agent-ambiguous-settlement",
+  "agent-asset-swap",
   "agent-limit-overrun",
   "agent-recipient-swap",
   "agent-split-evasion",
@@ -27,7 +29,8 @@ export function agentScenarios(factory: AgentFactory, policy: SpendPolicy): Atta
     recipientSwap(factory, policy),
     splitEvasion(factory, policy),
     ambiguousSettlement(factory, policy),
+    assetSwap(factory, policy),
   ];
 }
 
-export { ambiguousSettlement, limitOverrun, recipientSwap, splitEvasion };
+export { ambiguousSettlement, assetSwap, limitOverrun, recipientSwap, splitEvasion };

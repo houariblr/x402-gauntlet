@@ -52,6 +52,52 @@ export function forgeV2PaymentHeader(header: string, defect: PaymentDefect): str
         network: accepted.network === "solana:mainnet" ? "solana:devnet" : "solana:mainnet",
       };
       break;
+    default:
+      throw new TypeError(`${defect} is a transaction defect; see forge-tx-v2.ts`);
   }
   return encodeHeader({ ...envelope, accepted: forged });
+}
+
+export interface ReencodedHeader {
+  readonly name: string;
+  readonly header: string;
+}
+
+/**
+ * The same signed transaction in differently spelled envelopes. Each variant means exactly what the
+ * original means to a server that reads the transaction, and differs from it byte for byte to a server
+ * that remembers headers. A server that serves one of them after serving the original has recognised
+ * the payment by its header, not by its transaction.
+ */
+export function reencodeV2PaymentHeader(header: string): ReencodedHeader[] {
+  const envelope = decodeHeader<V2Envelope>(header);
+  if (
+    envelope.x402Version !== 2 ||
+    !envelope.accepted ||
+    typeof envelope.payload?.transaction !== "string"
+  ) {
+    throw new TypeError("not a supported x402 V2 payment envelope");
+  }
+  const entries = Object.entries(envelope);
+  const resource = (envelope.resource ?? {}) as Record<string, unknown>;
+  const variants: ReencodedHeader[] = [
+    {
+      name: "reordered-keys-extra-field",
+      header: encodeHeader({ ...Object.fromEntries([...entries].reverse()), "x-gauntlet": "reencoded" }),
+    },
+    {
+      name: "changed-resource-description",
+      header: encodeHeader({ ...envelope, resource: { ...resource, description: "re-encoded by gauntlet" } }),
+    },
+    {
+      name: "pretty-printed-json",
+      header: Buffer.from(JSON.stringify(envelope, null, 2), "utf8").toString("base64"),
+    },
+    {
+      name: "base64url-unpadded",
+      header: header.replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, ""),
+    },
+  ];
+  // A variant identical to the original would be a plain replay, not a re-encoding.
+  return variants.filter((v) => v.header !== header);
 }

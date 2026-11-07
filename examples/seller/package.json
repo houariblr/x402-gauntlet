@@ -1,0 +1,16 @@
+{
+  "name": "x402-gauntlet-example-seller",
+  "private": true,
+  "type": "module",
+  "description": "Sandbox x402 sellers on Solana devnet, before and after the fixes x402-gauntlet asked for.",
+  "scripts": {
+    "start:vulnerable": "node server.vulnerable.mjs",
+    "start:fixed": "node server.fixed.mjs"
+  },
+  "dependencies": {
+    "@x402/core": "^2.30.0",
+    "@x402/express": "^2.30.0",
+    "@x402/svm": "^2.30.0",
+    "express": "^5.3.0"
+  }
+}

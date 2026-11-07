@@ -23,6 +23,7 @@ import { writeReports } from "./core/reporter.js";
 import {
   DEFAULT_TIMEOUT_MS,
   exitCodeFor,
+  forScheme,
   loadAttacks,
   runGauntlet,
   selectAttacks,
@@ -43,7 +44,7 @@ merchant options:
   --scheme <s>      payment protocol: v1 = mock HMAC with X-PAYMENT (default); v2 = x402 V2 with
                     PAYMENT-SIGNATURE and a real Solana transaction.
                     v2 with --fixture: local simulation, throwaway key, no network.
-                    v2 with --target: LIVE, devnet only. Signs real payments (at most 9) with the wallet
+                    v2 with --target: LIVE, devnet only. Signs real payments (at most 15) with the wallet
                     file in SVM_KEYPAIR_FILE; SOLANA_RPC_URL defaults to devnet. A server that is not on
                     this machine also needs --i-own-this-target
   --i-own-this-target  confirm that a non-local --target is yours (live v2 only)
@@ -159,8 +160,8 @@ async function planMerchant(values: Values): Promise<Plan> {
   const scheme = values.scheme ?? "v1";
   if (scheme !== "v1" && scheme !== "v2") fail('--scheme must be "v1" or "v2"');
   const loaded = await loadAttacks(path.join(HERE, "merchant", "attacks"));
-  // Attacks tagged "settlement" need a protocol that reports settlement, which V1 does not.
-  const attacks = scheme === "v2" ? loaded : loaded.filter((a) => !a.tags?.includes("settlement"));
+  // Some attacks need what only one protocol has (V2 reports settlement and has a respellable envelope).
+  const attacks = forScheme(loaded, scheme);
 
   const headers = parseHeaders(values.header ?? []);
   const common = {
@@ -325,13 +326,30 @@ async function planMerchantLiveV2(
       );
     }
     const chain = createRpcChain(rpcUrl);
-    await assertDevnet(challenge.requirement.network, chain);
+    try {
+      await assertDevnet(challenge.requirement.network, chain);
+    } catch (err) {
+      if (err instanceof LiveSetupError) throw err;
+      // Only the host is named: an RPC URL often carries the provider's API key in its path.
+      let rpcHost = "the Solana RPC endpoint";
+      try {
+        rpcHost = new URL(rpcUrl).host;
+      } catch {
+        // not a URL: say nothing about it rather than echo it
+      }
+      return failSetup(
+        `cannot reach ${rpcHost} to check that it is devnet: ${describeError(err)}. ` +
+          (process.env.SOLANA_RPC_URL
+            ? "Check SOLANA_RPC_URL, or try another devnet endpoint."
+            : "Set SOLANA_RPC_URL to a devnet endpoint you can reach (the public one is often slow or rate limited)."),
+      );
+    }
 
     // Settlement cannot be provoked on a live server, so that attack would only ever be skipped.
     const runnable = attacks.filter((a) => !a.tags?.includes("settlement"));
     console.error(
       `live V2 run on devnet: payer ${payer.publicKey.toBase58()}, ${challenge.requirement.amount} atomic units per payment, ` +
-        `at most 9 real payments (replay 1, underpay 1 + 4 forged, race up to 3 rounds)`,
+        `at most 15 real payments (replay 1, re-encoded replay 1, underpay 1 + 7 forged, race up to 5: 3 rounds, repeated at most twice)`,
     );
     return {
       attacks: runnable,
