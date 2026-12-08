@@ -6,8 +6,9 @@ A real x402 seller on **devnet**, in two versions, so you can run x402-gauntlet 
 | --- | --- |
 | `server.vulnerable.mjs` | the standard `@x402/express` payment middleware and nothing else |
 | `server.fixed.mjs` | the same, with a replay ledger in front (`ledger.mjs`): one signed payment buys one response |
+| `server.header-ledger.mjs` | **deliberately flawed**: the same ledger, but keyed on the header's bytes instead of the signed transaction. It exists so `merchant-replay-reencoded` has something to find |
 
-Both serve `GET /weather` for 0.001 of the test token. Nothing here touches mainnet.
+All three serve `GET /weather` for 0.001 of the test token. Nothing here touches mainnet.
 
 ## Before you start
 
@@ -46,6 +47,7 @@ Both serve `GET /weather` for 0.001 of the test token. Nothing here touches main
 
 - Against `server.vulnerable.mjs`, the concurrent-request attack (`merchant-race`) found the seller serving 5 of 10 requests that carried one payment, in two devnet runs; the plain replay was refused (see `evidence/devnet-2026-11-06/`). `merchant-replay-reencoded` and the transaction-level underpay variants were added later and have **not** been run against a live devnet seller.
 - Against `server.fixed.mjs`: on devnet, the earlier version of this ledger (keyed on the header's bytes) made the race attack resilient. The current version keys on the signed transaction, so respelling the header (`merchant-replay-reencoded`) does not get a second response; that was checked locally against the real middleware with a mock facilitator, not on devnet.
+- Against `server.header-ledger.mjs` (`npm run start:header-ledger`): with the real `@x402/express` and a mock facilitator on this machine, `merchant-replay-reencoded` reports **vulnerable** (one signed transaction was settled 4 times) and the same run against `server.fixed.mjs` reports **resilient** (1 settlement). That used `@x402/core` 2.33.0, the newest at install time. On devnet the result depends on the layers behind the ledger: a facilitator that refuses an already-settled transaction makes the live run say `resilient`, because something else caught the copy. That reading is about the stack, not about the ledger, and a live run against this server has **not** been done.
 - A run can end `inconclusive` instead: for example when the facilitator refuses a payment for a reason of the moment. The report then names the reason the server gave. Run it again; do not read `inconclusive` as a pass.
 
 ## What is and is not established

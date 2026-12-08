@@ -5,7 +5,8 @@
   "description": "Sandbox x402 sellers on Solana devnet, before and after the fixes x402-gauntlet asked for.",
   "scripts": {
     "start:vulnerable": "node server.vulnerable.mjs",
-    "start:fixed": "node server.fixed.mjs"
+    "start:fixed": "node server.fixed.mjs",
+    "start:header-ledger": "node server.header-ledger.mjs"
   },
   "dependencies": {
     "@x402/core": "^2.30.0",
