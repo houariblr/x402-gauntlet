@@ -129,3 +129,7 @@ examples/seller/                 the devnet seller before and after the fix (see
 evidence/                        raw reports of the live runs
 scripts/solana-v2-smoke.ts       one real payment, by hand
 ```
+
+## License and responsible use
+
+MIT (see `LICENSE`). The tool is for testing x402 servers and wallets **you own or are explicitly authorized to test**. The live mode is limited to devnet, signs real devnet payments, and refuses a server that is not on this machine unless you pass `--i-own-this-target`. Do not point it at anyone else's server.

@@ -1,6 +1,7 @@
 {
   "name": "x402-gauntlet",
   "version": "0.1.0",
+  "license": "MIT",
   "private": true,
   "type": "module",
   "description": "Attack harness for x402 merchants and paying agents",
